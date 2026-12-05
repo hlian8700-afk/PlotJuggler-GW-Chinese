@@ -151,6 +151,17 @@ inline void verifyM01(QWidget* window, PJ::PlotDataMapRef& data, QToolButton* en
       fail(QStringLiteral("TXT metadata, time precision, duplicate order or channel alignment"));
       return;
     }
+
+    const auto bufferPath=QDir(output).filePath("B250208_1200_DEMO.txt");
+    QFile bufferFile(bufferPath);QByteArray bufferBytes("#DEMO : buffersave version 1.0.0.2\n#WindTurbineType:DEMO;ActiveTime:120000.017\n# ------- analog signals\n#Time");
+    for(int column=1;column<=168;++column)bufferBytes+=";signal"+QByteArray::number(column);
+    bufferBytes+='\n';for(int index=-3000;index<=3000;++index){if(index==1)continue;bufferBytes+=QByteArray::number(index);for(int column=1;column<=168;++column)bufferBytes+=';'+QByteArray::number(column);bufferBytes+='\n';}
+    if(!bufferFile.open(QIODevice::WriteOnly)||bufferFile.write(bufferBytes)!=bufferBytes.size()){fail("write buffersave fixture");return;}bufferFile.close();
+    BladeBufferSave::Timing bufferTiming;bufferTiming.confirmed=true;bufferTiming.zeroUtc=1000000;bufferTiming.periodMs=10;
+    auto bufferData=BladeTxtRecording::read(bufferPath,0,{},txtCanceled,nullptr,&bufferTiming);
+    const auto bufferSignal=bufferData.data.numeric.find("signal168");
+    if(!bufferData.error.isEmpty()||bufferData.rows!=6000||bufferData.gapIntervals!=1||bufferData.data.numeric.size()!=168||bufferSignal==bufferData.data.numeric.end()||bufferSignal->second.size()!=6000||std::abs(bufferSignal->second.at(0).x-999970)>1e-6||std::abs(bufferSignal->second.at(5999).x-1000030)>1e-6||bufferSignal->second.at(0).y!=168){fail("buffersave full import, signal alignment or preserved gap");return;}
+
     const double sampleTime = rotor->second.at(0).x;
     using namespace BladeTimeDisplay;
     if (format(sampleTime, true, true, true, decimals(Milliseconds, 1.0)) != "2025-07-14 15:32:28.309" ||

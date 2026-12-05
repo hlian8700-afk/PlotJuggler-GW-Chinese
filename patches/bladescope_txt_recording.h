@@ -6,18 +6,21 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include "bladescope_buffersave_ui.h"
 
 namespace BladeTxtRecording
 {
 struct ReadResult : BladeSqliteRecording::ReadResult
 {
   qsizetype duplicateTime = 0;
+  quint64 gapIntervals = 0;
 };
 
 constexpr qint64 maxLine = 4 * 1024 * 1024;
 
 inline QStringList readHeader(QFile& file)
 {
+  const auto begin=file.pos();const auto buffer=BladeBufferSave::header(file);if(buffer.recognized)return buffer.fields;if(!file.seek(begin))return {};
   // The controller metadata precedes the comma-separated measurement header.
   for (int lineNumber = 0; lineNumber < 256 && !file.atEnd(); ++lineNumber) {
     auto bytes = file.readLine(maxLine);
@@ -47,7 +50,8 @@ inline QStringList readHeader(QFile& file)
 
 inline ReadResult read(const QString& path, int timeColumn, std::unordered_set<std::string> names,
                        const std::atomic_bool& canceled,
-                       const BladeSqliteRecording::Selection* selection = nullptr)
+                       const BladeSqliteRecording::Selection* selection = nullptr,
+                       const BladeBufferSave::Timing* bufferTiming = nullptr)
 {
   ReadResult result;
   QFile file(path);
@@ -55,7 +59,8 @@ inline ReadResult read(const QString& path, int timeColumn, std::unordered_set<s
     result.error = file.errorString();
     return result;
   }
-  const auto header = readHeader(file);
+  const auto bufferHeader=BladeBufferSave::header(file);if(!bufferHeader.recognized)file.seek(0);
+  const auto header = bufferHeader.recognized?bufferHeader.fields:readHeader(file);
   if (timeColumn < 0 || timeColumn >= header.size()) {
     result.error = QStringLiteral("\u627e\u4e0d\u5230\u6240\u9009\u65f6\u95f4\u5217\u3002");
     return result;
@@ -71,6 +76,15 @@ inline ReadResult read(const QString& path, int timeColumn, std::unordered_set<s
     if (i != timeColumn && !header[i].isEmpty() &&
         (!selection || selection->measurements.contains(header[i])))
       signalsToRead.push_back({i, header[i], {}});
+  if(bufferHeader.recognized){
+    if(!bufferTiming){result.error="buffersave 缺少已确认的时间设置";return result;}
+    if(timeColumn!=0){result.error="buffersave 时间列必须选择 Time";return result;}
+    QVector<int> columns;for(const auto& signal:signalsToRead)columns<<signal.column;
+    const auto audit=BladeBufferSave::read(file,bufferHeader,*bufferTiming,columns,canceled,[&](double timestamp,const QVector<double>& values){
+      if(selection&&(timestamp<selection->from||timestamp>selection->until))return;++result.rows;
+      for(int i=0;i<values.size();++i)if(std::isfinite(values[i]))signalsToRead[i].samples.emplace_back(timestamp,values[i]);else ++result.invalidValues;
+    });result.gapIntervals=audit.gapIntervals;
+  }else{
   QSet<double> seenTimes;
   while (!file.atEnd() && !canceled) {
     const auto bytes = file.readLine(maxLine);
@@ -110,6 +124,7 @@ inline ReadResult read(const QString& path, int timeColumn, std::unordered_set<s
     result.error = file.errorString();
     return result;
   }
+  }
   const auto byTime = [](const auto& a,const auto& b){return a.first < b.first;};
   for (auto& signal : signalsToRead) {
     if (canceled) return {};
@@ -132,6 +147,8 @@ inline ReadResult read(const QString& path, int timeColumn, std::unordered_set<s
 inline ReadResult open(QWidget* parent, const QString& path, const std::unordered_set<std::string>& names)
 {
   QFile preview(path);
+  BladeBufferSave::Header bufferHeader;BladeBufferSave::Timing bufferTiming;
+  try{if(preview.open(QIODevice::ReadOnly|QIODevice::Text)){bufferHeader=BladeBufferSave::header(preview);preview.close();}}catch(const std::exception& e){QMessageBox::warning(parent,"TXT 表头",QString::fromUtf8(e.what()));return {};}
   const auto header = preview.open(QIODevice::ReadOnly | QIODevice::Text)
                           ? readHeader(preview) : QStringList();
   if (header.isEmpty()) {
@@ -140,6 +157,7 @@ inline ReadResult open(QWidget* parent, const QString& path, const std::unordere
     return {};
   }
   preview.close();
+  if(bufferHeader.recognized&&!confirmBufferTiming(parent,path,bufferHeader,bufferTiming))return {};
   auto fields = header;
   fields.removeAll(QString());
   fields.removeDuplicates();
@@ -154,7 +172,7 @@ inline ReadResult open(QWidget* parent, const QString& path, const std::unordere
   QProgressDialog progress(QStringLiteral("正在读取 TXT 录波…"),QStringLiteral("取消"),0,0,parent);
   progress.setWindowModality(Qt::WindowModal);
   auto worker = std::unique_ptr<QThread>(QThread::create([&] {
-    try { result=read(path,timeColumn,names,canceled,&options->selections.front()); }
+    try { result=read(path,timeColumn,names,canceled,&options->selections.front(),bufferHeader.recognized?&bufferTiming:nullptr); }
     catch(const std::exception& ex) { result.error=QString::fromUtf8(ex.what()); }
   }));
   QEventLoop loop;
@@ -171,6 +189,10 @@ inline ReadResult open(QWidget* parent, const QString& path, const std::unordere
                          result.error.isEmpty()?QStringLiteral("未找到有效的数值测点。"):result.error);
     return {};
   }
+  if(bufferHeader.recognized){
+    QString notice=QString("已导入 %1 条记录、%2 个测点。时间按已确认的零点和采样设置换算；检测到 %3 处较大间隔，保留原始缺口，未插值。").arg(result.rows).arg(result.data.numeric.size()).arg(result.gapIntervals);
+    QMessageBox::information(parent,"buffersave 导入结果",notice);
+  }
   BladeTimeDisplay::setPrecision(options->precision);
   return result;
 }
@@ -180,3 +202,4 @@ inline bool isRecordingExtension(const QString& path)
   return QFileInfo(path).suffix().compare("txt",Qt::CaseInsensitive)==0;
 }
 }
+

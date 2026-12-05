@@ -2,7 +2,7 @@ name: Windows x64 build (PlotJuggler 3.17.0)
 
 on:
   push:
-    branches: [ main, feature/plot-theme-palette, feature/waveform-stage1, feature/torque-analysis-224, feature/yaw-analysis-m56, feature/analysis-ui-remediation, feature/shared-workspace-18, feature/diagnosis-foundation, feature/diagnosis-import-preview2, feature/diagnosis-vendor-csv, feature/diagnosis-real-sample, feature/diagnosis-rule-trial, feature/diagnosis-condition-pack, feature/diagnosis-local-batch ]
+    branches: [ main, feature/plot-theme-palette, feature/waveform-stage1, feature/torque-analysis-224, feature/yaw-analysis-m56, feature/analysis-ui-remediation, feature/shared-workspace-18, feature/diagnosis-foundation, feature/diagnosis-import-preview2, feature/diagnosis-vendor-csv, feature/diagnosis-real-sample, feature/diagnosis-rule-trial, feature/diagnosis-condition-pack, feature/diagnosis-local-batch, fix/goldwind-buffersave-txt ]
     paths:
       - 'patches/**'
       - '.github/workflows/windows-build.yml'
@@ -93,6 +93,8 @@ jobs:
           $env:QT_QPA_PLATFORM = "offscreen"
           & diagnosis-qt-tests/Release/diagnosis-batch-test.exe
           if ($LASTEXITCODE -ne 0) { throw "Local batch regression failed" }
+          & diagnosis-qt-tests/Release/buffersave-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "Buffersave parser or time-confirmation regression failed" }
           & diagnosis-qt-tests/Release/diagnosis-qt-test.exe
           if ($LASTEXITCODE -ne 0) { throw "SC / ActionList import regression failed" }
           Remove-Item Env:QT_QPA_PLATFORM
@@ -208,7 +210,7 @@ jobs:
       - name: Package portable x64 build
         shell: pwsh
         run: |
-          Compress-Archive -Path "$env:GITHUB_WORKSPACE\stage\*" -DestinationPath "$env:GITHUB_WORKSPACE\BladeScope-3.17.0.25-win64-portable.zip" -Force
+          Compress-Archive -Path "$env:GITHUB_WORKSPACE\stage\*" -DestinationPath "$env:GITHUB_WORKSPACE\BladeScope-3.17.0.26-win64-portable.zip" -Force
 
       - name: Build Windows EXE installer
         shell: pwsh
@@ -219,14 +221,14 @@ jobs:
           if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc "/DStageDir=$env:GITHUB_WORKSPACE\stage" "customization/installer/goldwind.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler failed." }
-          $setup = "customization/installer/BladeScope-3.17.0.25-win64-Setup.exe"
+          $setup = "customization/installer/BladeScope-3.17.0.26-win64-Setup.exe"
           if (!(Test-Path $setup)) { throw "Expected installer EXE not found." }
           Write-Host "Installer created: $setup"
 
       - name: Smoke test EXE installer and Chinese mapping
         shell: pwsh
         run: |
-          $setup = Join-Path $env:GITHUB_WORKSPACE "customization/installer/BladeScope-3.17.0.25-win64-Setup.exe"
+          $setup = Join-Path $env:GITHUB_WORKSPACE "customization/installer/BladeScope-3.17.0.26-win64-Setup.exe"
           $target = Join-Path $env:RUNNER_TEMP "BladeScope-SmokeTest"
           $proc = Start-Process -FilePath $setup -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$target") -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Installer failed with exit code $($proc.ExitCode)" }
@@ -294,33 +296,33 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event.repository.private && 'BladeScope-3.17.0.25-win64' || 'BladeScope-3.17.0.25-win64-demo' }}
+          name: ${{ github.event.repository.private && 'BladeScope-3.17.0.26-win64' || 'BladeScope-3.17.0.26-win64-demo' }}
           path: |
-            BladeScope-3.17.0.25-win64-portable.zip
-            customization/installer/BladeScope-3.17.0.25-win64-Setup.exe
+            BladeScope-3.17.0.26-win64-portable.zip
+            customization/installer/BladeScope-3.17.0.26-win64-Setup.exe
           if-no-files-found: error
           retention-days: 30
 
       - name: Publish local diagnosis preview after installed acceptance
-        if: github.ref_name == 'feature/diagnosis-local-batch'
+        if: github.ref_name == 'fix/goldwind-buffersave-txt'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $versionTag = "v3.17.0.25-preview.1"
-          $portable = "BladeScope-3.17.0.25-win64-portable.zip"
-          $installer = "customization/installer/BladeScope-3.17.0.25-win64-Setup.exe"
-          $bundle = "BladeScope-3.17.0.25-win64.zip"
+          $versionTag = "v3.17.0.26-preview.1"
+          $portable = "BladeScope-3.17.0.26-win64-portable.zip"
+          $installer = "customization/installer/BladeScope-3.17.0.26-win64-Setup.exe"
+          $bundle = "BladeScope-3.17.0.26-win64.zip"
           Compress-Archive -LiteralPath $portable, $installer -DestinationPath $bundle -CompressionLevel NoCompression
           $notes = Join-Path $env:RUNNER_TEMP "bladescope-release-notes.md"
           @'
-          本地批量故障证据预览版，稳定基线仍为 3.17.0.18。
+          金风 buffersave TXT 导入修复预览版，保留 3.17.0.25 的本地批量与既有分析功能。
 
-          新增“分析 → 故障分析（预览）→ 本地批量”：在原工作区管理本地 TXT / CSV 录波任务，关联可选 SC / ActionList，复用条件规则包和测点映射，支持状态筛选、逐条计算、取消、失败重试、手动中心时间、双击详情及批量摘要导出。
-          报告按任务与尝试编号独立保存，已完成任务不会自动重复执行；参数修改后需重新确认。读取完整窗口样本，不用显示抽稀数据。共享同一批事件解析缓存，限制文件/行/样本规模，单个文件失败不阻塞后续任务。窗口边缘缺测不再误判为覆盖完整。
-          默认时间：无时区文本按 UTC+08:00，数字时间按 Unix 秒；可修改。自动关联只检索同目录同日期标准文件名，仍需核对机组与时间，代码缺失且覆盖未确认保持未知。每个任务只对应一个录波文件，本版尚不支持跨文件拼接、网络目录超时隔离或 DATA 批量读取。
-          规则阈值和最终根因仍需真实案例标定；待验证规则仅显式试跑，草稿和停用项不执行，不输出虚构准确率。不包含用户录波、机组台账或原始配置表。
-          安装包与便携版用于预览反馈，需导入已有中文点表。自动化合成数据与界面检查通过；真实文件在 Windows 安装界面的完整批量验收尚待用户复核。
+          主界面“加载数据”现可识别 buffersave version 文本、前置信息、分号分隔和 #Time 表头，支持全部测点选择与读取。普通逗号 TXT 导入流程保留。
+          新增时间确认：选择采样序号、相对毫秒或相对秒，填写采样周期与 Time=0 源时间/时区后显式确认。文件名日期与 ActiveTime 仅用于建议零点，10 ms 只是初始填写值，都需按控制器配置核对；不会把负序号当成 Unix 时间。
+          校验列数、重复表头、重复/倒序时间和小数采样序号，报告较大时间间隔，保留原始缺口且不自动补点。时间精度不足时明确报错。
+          合成数据覆盖 6000 条、168 通道、缺口、时间单位、确认状态及原有 TXT 回归；原文件仅在本地核对结构与数值，未上传。自动化安装验收不替代用户对真实采样周期和零点的确认。
+          本次修复面向主界面 TXT 加载；批量诊断读取器对该格式的接入仍在后续计划。安装包与便携版均为预览，需导入已有中文点表。
           '@ | Set-Content -LiteralPath $notes -Encoding UTF8
-          gh release create $versionTag $installer $portable $bundle --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "BladeScope 3.17.0.25 本地批量证据预览" --notes-file $notes --prerelease
+          gh release create $versionTag $installer $portable $bundle --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "BladeScope 3.17.0.26 金风 buffersave TXT 导入修复" --notes-file $notes --prerelease
           if ($LASTEXITCODE -ne 0) { throw "Release publication failed; existing releases are not overwritten" }
