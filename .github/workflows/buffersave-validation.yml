@@ -1,0 +1,24 @@
+name: Buffersave TXT validation
+on:
+  push:
+    branches: [fix/goldwind-buffersave-txt]
+    paths:
+      - 'patches/bladescope_buffersave*.h'
+      - 'tests/bladescope_buffersave_test.cpp'
+      - '.github/workflows/buffersave-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt
+        run: sudo apt-get update -qq && sudo apt-get install -y qtbase5-dev
+      - name: Verify parser, time conversion, gaps and mandatory confirmation
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          g++ -std=c++17 -fPIC -UNDEBUG -I patches tests/bladescope_buffersave_test.cpp $(pkg-config --cflags --libs Qt5Widgets) -o /tmp/buffersave-test
+          /tmp/buffersave-test
