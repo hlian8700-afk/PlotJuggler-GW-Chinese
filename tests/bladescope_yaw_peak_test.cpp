@@ -11,6 +11,8 @@ int main(){
     blocks.push_back({double(day*86400+j*60),7.15,double(a)+.1,3000-2*std::pow(a+.1-2,2),59,day});
   auto band=curve(blocks,7,8,0,-20,21,2,c);assert(band.valid&&std::abs(band.peak-2)<1e-8);
   auto coarse=curve(blocks,7,8,0,-20,21,4,c);assert(coarse.valid&&std::abs(coarse.peak-2)<1);
+  auto dates=blocks;for(auto& b:dates)b.day=1+(int(std::round(b.angle))%4+4)%4;
+  assert(!curve(dates,7,8,0,-20,21,2,c).valid); // No common date support: never pool a temporal trend into yaw bias.
   auto flat=blocks;for(auto& b:flat)b.power=3000;
   assert(!curve(flat,7,8,0,-20,21,2,c).valid);
   auto one=blocks;one.erase(std::remove_if(one.begin(),one.end(),[](Block b){return b.angle<4;}),one.end());
@@ -32,6 +34,11 @@ int main(){
   auto p2=p;p2.cutIn=8;assert(analyze(samples,p2,c,7,8,1,-20,21,2).bands.empty());
   auto sparse=samples;for(size_t i=0;i<sparse.size();++i)sparse[i].id.second=2*i;
   assert(analyze(sparse,p,c,7,8,1,-20,21,2).stableBlocks==0);
+  std::vector<BladeYaw::Sample> irregular;size_t ii=0;
+  for(int k=0;k<12;++k){for(int n=0;n<300;++n)irregular.push_back({k*60+n*.1,7.15,0,3000,missing(),missing(),missing(),1,0,{Wind,ii++}});
+    for(int n=30;n<60;++n)irregular.push_back({double(k*60+n),7.15,0,4000,missing(),missing(),missing(),1,0,{Wind,ii++}});}
+  auto wc=c;wc.maxPowerSD=1;auto weighted=analyze(irregular,p,wc,7,8,1,-20,21,2);
+  assert(std::abs(weighted.bands[0].bins[0].power-(30.*3000+29.*4000)/59)<1e-6);
   for(auto& s:samples)s.peakSettled=false;
   assert(analyze(samples,p,c,7,8,1,-20,21,2).stableBlocks==0);
   std::atomic_bool stop{true};bool canceled=false;try{curve(blocks,7,8,0,-20,21,2,c,&stop);}catch(...){canceled=true;}assert(canceled);

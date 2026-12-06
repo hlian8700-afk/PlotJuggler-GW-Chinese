@@ -20,7 +20,7 @@ struct Block {
 };
 struct AngleBin {
   int index=0;double angle=0,power=0,wind=0,sd=0,duration=0,coverage=0;
-  size_t blocks=0;bool matched=false;
+  size_t blocks=0;bool matched=false;size_t matchedBlocks=0;double matchedDuration=0;
 };
 struct Band {
   int index=0;double low=0,high=0,peak=missing(),peakPower=missing(),ciLow=missing(),ciHigh=missing();
@@ -52,9 +52,9 @@ inline Band curve(const std::vector<Block>& data,double lo,double hi,int bandInd
                   double angleLow,double angleHigh,double angleStep,const Config& c,
                   const std::atomic_bool* stop=nullptr) {
   Band out;out.low=lo;out.high=hi;out.index=bandIndex;out.blocks=data.size();
-  std::set<long long> days;std::map<int,std::map<int,std::vector<const Block*>>> cells;
+  std::set<long long> days;using MatchKey=std::pair<long long,int>;std::map<int,std::map<MatchKey,std::vector<const Block*>>> cells;
   for(const auto& b:data){check(stop);int a=idx(b.angle,angleLow,angleHigh,angleStep);if(a<0)continue;
-    cells[a][int(std::floor((b.wind-lo)/c.matchWindStep))].push_back(&b);days.insert(b.day);out.duration+=b.duration;}
+    cells[a][{b.day,int(std::floor((b.wind-lo)/c.matchWindStep))}].push_back(&b);days.insert(b.day);out.duration+=b.duration;}
   out.groups=days.size();std::vector<int> eligible;
   for(const auto& a:cells){size_t n=0;double duration=0;Bin power,wind,angle;
     for(const auto& w:a.second)for(auto* b:w.second){++n;duration+=b->duration;power.add(0,b->power);wind.add(0,b->wind);angle.add(0,b->angle);}
@@ -62,19 +62,21 @@ inline Band curve(const std::vector<Block>& data,double lo,double hi,int bandInd
     if(n>=size_t(c.minBlocks)&&duration>=c.minDuration)eligible.push_back(a.first);
   }
   if(eligible.size()<size_t(c.minAngleBins)){out.reason="稳定时间块或角度覆盖不足；可查看分箱或正负配对";return out;}
-  std::map<int,size_t> common;
+  std::map<MatchKey,size_t> common;
   for(const auto& w:cells[eligible.front()]){size_t weight=w.second.size();
     for(int a:eligible){auto it=cells[a].find(w.first);if(it==cells[a].end()){weight=0;break;}weight=std::min(weight,it->second.size());}
     if(weight)common[w.first]=weight;
   }
-  if(common.empty()){out.reason="各角度箱缺少共同风速支持";return out;}
+  if(common.empty()){out.reason="各角度箱缺少同日期的共同风速支持";return out;}
+  std::set<long long> matchedDays;for(const auto& w:common)matchedDays.insert(w.first.first);out.groups=matchedDays.size();
   double minWind=std::numeric_limits<double>::infinity(),maxWind=-minWind,minCoverage=1;Points points;
   for(auto& a:out.bins){if(std::find(eligible.begin(),eligible.end(),a.index)==eligible.end())continue;
-    double sum=0,power=0,wind=0,angle=0;size_t retained=0;
+    double sum=0,power=0,wind=0,angle=0,duration=0;size_t retained=0;
     for(const auto& w:common){const auto& group=cells[a.index][w.first];double p=0,v=0,t=0;
-      for(auto* b:group){p+=b->power;v+=b->wind;t+=b->angle;}retained+=group.size();
+      for(auto* b:group){p+=b->power;v+=b->wind;t+=b->angle;duration+=b->duration;}retained+=group.size();
       sum+=w.second;power+=w.second*p/group.size();wind+=w.second*v/group.size();angle+=w.second*t/group.size();}
-    a.power=power/sum;a.wind=wind/sum;a.angle=angle/sum;a.coverage=double(retained)/a.blocks;a.matched=true;
+    a.power=power/sum;a.wind=wind/sum;a.angle=angle/sum;a.coverage=double(retained)/a.blocks;a.matchedBlocks=retained;a.matchedDuration=duration;a.matched=retained>=size_t(c.minBlocks)&&duration>=c.minDuration;
+    if(!a.matched){out.reason="共同日期／风速匹配后有效时间块或时长不足";return out;}
     minCoverage=std::min(minCoverage,a.coverage);minWind=std::min(minWind,a.wind);maxWind=std::max(maxWind,a.wind);
     points.push_back({a.angle,a.power});
   }

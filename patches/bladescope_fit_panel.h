@@ -736,7 +736,7 @@ class Panel : public QWidget
     yawQualityRows.append({"估计范围","仅机组额定以下，功率比例范围内稳定样本；平台区不估计峰值"});
     yawQualityRows.append({"统计区间","按完整日期重采样的条件性95%区间，未覆盖传感器系统误差"});
     yawPeakRows={{"风速 (m/s)","稳定块数","有效时长 s","日期数","共同风速覆盖率","剩余风速差 m/s","候选角度 °","有效峰值功率 kW","区间下限 °","区间上限 °","分箱／时间块敏感性 °","状态"}};
-    yawPeakBinRows={{"风速 (m/s)","角度箱 (°)","实际平均角度 °","稳定块数","有效时长 s","原始块功率SD kW","匹配后平均风速 m/s","功率 kW","共同风速覆盖率","状态"}};
+    yawPeakBinRows={{"风速 (m/s)","角度箱 (°)","实际平均角度 °","稳定块数","有效时长 s","原始块功率SD kW","平均风速 m/s","功率 kW","共同风速覆盖率","匹配块数","匹配时长 s","状态"}};
     plot->qwtPlot()->setAxisTitle(QwtPlot::xBottom,"带符号对风角度 (°)");
     plot->qwtPlot()->setAxisTitle(QwtPlot::yLeft,pct?"平均功率／额定功率 (%)":"平均功率 (kW)");
     for(const auto& b:peak.bands){
@@ -748,7 +748,7 @@ class Panel : public QWidget
       auto flush=[&]{if(segment.empty())return;layer("分箱均值 "+wind+QString(" m/s #%1").arg(++part),segment,1,color,QwtPlotCurve::Lines,false,1);segment.clear();};
       for(const auto& a:b.bins){
         const double lo=c.angleLow+a.index*c.angleStep,hi=std::min(c.angleHigh,lo+c.angleStep);
-        yawPeakBinRows.append({wind,BladeYawUI::range(lo,hi),num(a.angle),QString::number(qulonglong(a.blocks)),num(a.duration),num(a.sd),num(a.wind),num(a.power),num(a.coverage),a.matched?"共同风速匹配":"原始分箱，仅供观察"});
+        yawPeakBinRows.append({wind,BladeYawUI::range(lo,hi),num(a.angle),QString::number(qulonglong(a.blocks)),num(a.duration),num(a.sd),num(a.wind),num(a.power),num(a.coverage),QString::number(qulonglong(a.matchedBlocks)),num(a.matchedDuration),a.matched?"共同风速匹配":"原始分箱，仅供观察"});
         if(!a.matched){flush();previous=-2;continue;}if(a.index!=previous+1)flush();previous=a.index;segment.push_back({a.angle,a.power*factor});
       }flush();
       Points dots;for(const auto& a:b.bins)dots.push_back({a.angle,a.power*factor});
