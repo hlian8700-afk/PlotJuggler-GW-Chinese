@@ -56,6 +56,14 @@ int main()
   auto missingSteady=BladeYaw::analyze(steadyData,p,steadyConfig,{},day);
   assert(missingSteady.unstable==missingSteady.accepted&&missingSteady.steadyMissing==missingSteady.accepted);
   assert(missingSteady.peak.used==0);
+  assert(BladeYaw::inSector(359,337.5,22.5)&&BladeYaw::inSector(0,337.5,22.5));
+  assert(!BladeYaw::inSector(22.5,337.5,22.5)&&BladeYaw::inSector(22.5,22.5,67.5));
+  auto directions=fixture(0);directions[Direction]=directions[Yaw];
+  for(size_t i=0;i<directions[Direction].size();++i)directions[Direction][i].y=i%2?359:90;
+  auto sectorResult=BladeYaw::analyze(directions,p,c,{},day);
+  assert(sectorResult.sectorPeaks[0].used>0&&sectorResult.sectorPeaks[2].used>0);
+  size_t sectorTotal=0;for(auto& result:sectorResult.sectorPeaks)sectorTotal+=result.used;
+  assert(sectorTotal==sectorResult.peak.used);
   c.baselineMode=1;p.reference={{6,500},{9,2000}};
   auto standard=BladeYaw::analyze(fixture(0),p,c,{},day);assert(standard.missingBaseline==0);
   std::atomic_bool stop{true};bool canceled=false;

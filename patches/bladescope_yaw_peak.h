@@ -20,6 +20,7 @@ struct Band {
   bool repeated=false;
 };
 struct Result {
+  std::map<int,std::map<int,Bin>> referenceWind;
   std::vector<Band> bands;size_t input=0,used=0,timeBuckets=0,outside=0,duplicateTimes=0,gaps=0;
   double low=missing(),high=missing(),cadence=missing(),quantum=1;std::string outcome;
 };
@@ -109,7 +110,7 @@ inline double cosineCheck(const Band& band,double step){
 }
 template<class Samples> Result analyze(const Samples& samples,const Params& p,const Config&,
     double windLow,double windHigh,double windStep,double angleLow,double angleHigh,double angleStep,
-    const std::atomic_bool* stop=nullptr,double zeroLow=-2,double zeroHigh=2,double minimumPower=100) {
+    const std::atomic_bool* stop=nullptr,double zeroLow=-2,double zeroHigh=2,double minimumPower=100,const std::map<int,std::map<int,Bin>>* commonReference=nullptr) {
   Result r;r.input=samples.size();check(stop);
   r.low=windLow;r.high=windHigh;
   const bool machineBounds=std::isfinite(p.cutIn)&&std::isfinite(p.cutOut)&&p.cutIn>=0&&p.cutOut>p.cutIn;
@@ -168,6 +169,8 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
     bucket.wind.add(0,s.wind);bucket.power.add(0,s.power);bucket.sn+=std::sin(s.angle*pi/180);bucket.cs+=std::cos(s.angle*pi/180);
     ++bucket.records;bucket.days.insert(s.day);++r.used;
   }flush();
+  if(commonReference)reference=*commonReference;
+  r.referenceWind=reference;
   std::map<int,Band> bands;std::map<int,std::set<long long>> dates;
   for(const auto& entry:bins){const int w=entry.first.first,a=entry.first.second;const auto& value=entry.second;
     auto& band=bands[w];band.index=w;band.low=std::max(r.low,windLow+w*windStep);band.high=std::min(r.high,windLow+(w+1)*windStep);

@@ -241,7 +241,7 @@ class Panel : public QWidget
   QList<bool> visibleLayers{true,true,true,true};
   std::vector<std::pair<QwtPlotCurve*,int>> layers;
   QwtPlotMarker* yawZero=nullptr;
-  QComboBox *yawView,*yawUnit,*yawWind;
+  QComboBox *yawSector,*yawView,*yawUnit,*yawWind;
   QCheckBox* yawSpread;
   QWidget* yawControls;
   AnalysisPlot* yawDifference=nullptr;
@@ -743,11 +743,13 @@ class Panel : public QWidget
   }
   QVector<QStringList> yawMetadata() const
   {
-    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.32"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
+    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.33"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
       {"残差显示单位",yawUnit->currentText()},{"配对指标单位","kW"},{"风速段",yawWind->currentText()}};
     if(!yawActive)return rows;
     const auto& r=*yawActive;const auto& c=r.config;
     rows.append({"基线来源",c.baselineMode?"标准曲线参考":"实测零附近角度基线"});
+    rows.append({"风向缺测记录",QString::number(qulonglong(r.missingDirection))});
+    rows.append({"风向复核说明","各扇区采用全部方向的共同风速权重和零附近基线；缺少共同风速覆盖时只保留实测趋势"});
     rows.append({"角度来源",r.derivedAngle?"来流绝对风向减机舱方位（同基准）":"直接读取有符号对风角，正方向以测点定义为准"});
     rows.append({"最大匹配时差（功率／角度，s）",num(r.maxPowerLag)+" / "+num(r.maxAngleLag)});
     rows.append({"达到降额功率指令的剔除数",QString::number(qulonglong(r.setpointLimited))});
@@ -779,7 +781,8 @@ class Panel : public QWidget
   }
   void renderYawPeak()
   {
-    const auto& r=*yawActive;const auto& peak=r.peak;const auto& c=r.config;
+    const auto& r=*yawActive;const int sector=yawSector->currentIndex();
+    const auto& peak=sector==0?r.peak:sector==9?r.customPeak:r.sectorPeaks[sector-1];const auto& c=r.config;
     const int band=yawWind->currentData().toInt();bool pct=yawUnit->currentIndex()==1;
     bool available=false;
     for(const auto& b:peak.bands)if(band<0||b.index==band)
@@ -796,6 +799,8 @@ class Panel : public QWidget
       curve->attach(yawDifference->qwtPlot());yawDiffCurves.push_back(curve);trend.clear();
     };
     yawQualityRows=yawMetadata();
+    yawQualityRows.append({"来流风向扇区",yawSector->currentText()});
+    yawQualityRows.append({"自定义范围（顺时针，半开区间）",num(c.sectorStart)+" → "+num(c.sectorEnd)});
     yawQualityRows.append({"限功率过滤",!r.filters.rejectFlags?"已关闭":QString("已按关联标志筛除 %1 条；未关联标志见数据质量").arg(qulonglong(r.rejected[BladeYaw::Curtailment]))});
     yawQualityRows.append({"曲线状态",QString::fromStdString(peak.outcome)});
     yawQualityRows.append({"用于分箱的原始记录",QString::number(qulonglong(peak.used))});
@@ -861,8 +866,20 @@ class Panel : public QWidget
     yawZero=new QwtPlotMarker;yawZero->setLineStyle(QwtPlotMarker::VLine);yawZero->setXValue(0);
     yawZero->setLinePen(QPen(Qt::darkGray,1,Qt::DashLine));yawZero->setItemAttribute(QwtPlotItem::AutoScale,false);
     yawZero->setItemAttribute(QwtPlotItem::Legend,false);yawZero->attach(plot->qwtPlot());
+    if(sector==0){
+      yawPeakRows[0].append("来流方向");
+      for(int row=1;row<yawPeakRows.size();++row)yawPeakRows[row].append("全部方向");
+      for(int k=0;k<8;++k){
+        const auto& result=r.sectorPeaks[k];
+        for(const auto& b:result.bands)yawPeakRows.append({BladeYawUI::range(b.low,b.high),QString::number(qulonglong(b.samples)),QString::number(qulonglong(b.blocks)),QString::number(qulonglong(b.groups)),
+          b.valid?num(b.peak):QString(),b.valid?num(b.peakPower):QString(),QString::fromStdString(b.reason),num(b.baseline),num(b.rSquared),num(b.timeCheck),num(b.cosinePeak),num(b.shiftedPeak),num(b.coveredSeconds),QString::number(qulonglong(b.segments)),yawSector->itemText(k+1)});
+      }
+    }
     fillYawTable(yawTable[3],yawPeakRows);fillYawTable(yawTable[4],yawPeakBinRows);fillYawTable(yawTable[2],yawQualityRows);
-    if((peak.bands.empty()||layers.empty())&&emptyHint){emptyHint->setText(peak.bands.empty()?QString::fromStdString(peak.outcome):"所选风速段无有效分箱");emptyHint->show();}
+    if(sector>0&&current->channels->at(Direction).empty()&&emptyHint){
+      emptyHint->setText("风向扇区复核需要在测点关联中配置绝对风向");emptyHint->show();
+    }
+    if((peak.bands.empty()||layers.empty())&&emptyHint){emptyHint->setText(sector>0&&current->channels->at(Direction).empty()?"请先关联绝对风向测点":peak.bands.empty()?(peak.outcome.empty()?QString("所选来流方向无有效数据"):QString::fromStdString(peak.outcome)):QString("所选风速段无有效分箱"));emptyHint->show();}
     plot->zoomOut(false);plot->replot();
     status->setText(QString("有效记录 %1，时间桶 %2；%3。%4").arg(qulonglong(peak.used)).arg(qulonglong(peak.timeBuckets))
       .arg(fallback?"零附近基线过低或共同风速覆盖不足，已显示 kW":detail.isEmpty()?QString::fromStdString(peak.outcome):detail,dirty?"参数已修改，请重新获取数据":"浅色点表示样本较少；拟合角度只作参考"));
@@ -875,6 +892,7 @@ class Panel : public QWidget
     clearPlot();if(emptyHint)emptyHint->hide();for(auto* curve:yawDiffCurves){curve->detach();delete curve;}yawDiffCurves.clear();
     yawDifference->removeAllCurves();yawDifferenceData.scatter_xy.clear();
     yawDifference->setVisible(pair);yawUnit->setEnabled(!pair);select->setEnabled(false);yawSpread->setEnabled(!pair);
+    yawSector->setVisible(yawView->currentIndex()==2);
     yawSpread->setVisible(yawView->currentIndex()!=2);yawSpread->setText("±1 SD");
     const auto aggregate=BladeYaw::aggregate(r,band);
     yawQualityRows=yawMetadata();
@@ -1301,7 +1319,7 @@ protected:
         const auto& cfg=yawActive->config;
         const int id=BladeYawPeak::idx(x,cfg.angleLow,cfg.angleHigh,cfg.angleStep);
         QString hint="选择单个风速段查看实测和匹配均值";
-        for(const auto& b:yawActive->peak.bands)if(b.index==yawWind->currentData().toInt()){
+        for(const auto& b:(yawSector->currentIndex()==0?yawActive->peak:yawSector->currentIndex()==9?yawActive->customPeak:yawActive->sectorPeaks[yawSector->currentIndex()-1]).bands)if(b.index==yawWind->currentData().toInt()){
           hint="此角度箱缺少样本";
           for(const auto& a:b.bins)if(a.index==id){
             hint=QString("风速 %1 m/s，角度 %2°，时间桶 %3\n实测 %4 kW，同风速匹配 %5 kW，零附近基线 %6 kW\n本风速段覆盖 %7 s，连续片段 %8")
@@ -1410,6 +1428,9 @@ public:
     });
     yawControls=new QWidget;auto* yawLine=new QHBoxLayout(yawControls);yawLine->setContentsMargins(0,0,0,0);
     yawView=new QComboBox;yawView->setObjectName("m56View");yawView->addItems({"功率残差","正负角度配对","分风速偏航曲线"});yawView->setMaximumWidth(210);yawView->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);yawView->setMinimumContentsLength(10);yawLine->addWidget(yawView);
+    yawSector=new QComboBox;yawSector->setObjectName("m56Sector");
+    yawSector->addItems({"全部方向","北 337.5°～22.5°","东北 22.5°～67.5°","东 67.5°～112.5°","东南 112.5°～157.5°","南 157.5°～202.5°","西南 202.5°～247.5°","西 247.5°～292.5°","西北 292.5°～337.5°","自定义风向范围"});
+    yawSector->setMaximumWidth(180);yawLine->addWidget(yawSector);
     yawWind=new QComboBox;yawWind->setObjectName("m56WindBand");yawWind->addItem("全部风速段",-1);yawWind->setMaximumWidth(150);yawLine->addWidget(yawWind);
     yawUnit=new QComboBox;yawUnit->setObjectName("m56Unit");yawUnit->addItems({"kW","%"});yawLine->addWidget(yawUnit);
     yawSpread=new QCheckBox("±1 SD");yawSpread->setToolTip("样本离散度，最多绘制1000箱；全量统计见结果表");yawLine->addWidget(yawSpread);
@@ -1430,6 +1451,7 @@ public:
       if(view==2){yawTables->hide();QSignalBlocker block(yawTables);yawTables->setCurrentIndex(3);}
       updateYaw();
     });
+    connect(yawSector,qOverload<int>(&QComboBox::currentIndexChanged),this,updateYaw);
     connect(yawWind,qOverload<int>(&QComboBox::currentIndexChanged),this,updateYaw);
     connect(yawUnit,qOverload<int>(&QComboBox::currentIndexChanged),this,updateYaw);
     connect(yawSpread,&QCheckBox::toggled,this,updateYaw);
@@ -1495,6 +1517,10 @@ public:
       table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setSelectionBehavior(QAbstractItemView::SelectRows);yawTable[i]=table;
       yawTables->addTab(table,QStringList{"配对结果","残差分箱","数据质量","候选峰值","峰值分箱"}[i]);
       connect(table,&QTableWidget::cellClicked,this,[this,i](int row,int){
+        if(i==3&&yawActive&&yawSector->currentIndex()==0&&row+1<yawPeakRows.size()){
+          const auto label=yawPeakRows[row+1].last();const int sector=yawSector->findText(label);
+          if(sector>0)yawSector->setCurrentIndex(sector);return;
+        }
         if(i>=2||!yawActive)return;const auto& rows=i==0?yawPairRows:yawBinRows;if(row+1>=rows.size())return;
         const auto& c=yawActive->config;const double lo=rows[row+1][2].section(QStringLiteral("～"),0,0).toDouble();
         {QSignalBlocker block(yawView);yawView->setCurrentIndex(i==0?1:0);}

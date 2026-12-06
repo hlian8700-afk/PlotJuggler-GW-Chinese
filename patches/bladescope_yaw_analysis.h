@@ -16,6 +16,8 @@ struct Config
   double physicalWindHigh=60,physicalPowerLow=0,physicalPowerHigh=20000;
   double deadband=1,minCoverage=.5,mixedFraction=.3;
   int minSamples=20,baselineMode=0;
+  double sectorStart=0,sectorEnd=360;
+  bool sectorCustom=false;
   bool steady=false;
   bool mirror=true,poolDates=false,groupDates=true,rejectYaw=false;
 };
@@ -29,7 +31,7 @@ inline const char* reasonName(int i)
 struct Sample
 {
   double time,wind,angle,power,baseline=missing(),residual=missing(),percent=missing();
-  long long day;int windBin;SampleId id;bool peakSettled=true;
+  long long day;int windBin;SampleId id;bool peakSettled=true;double direction=missing();
 };
 struct Stats
 {
@@ -53,7 +55,8 @@ struct ResidualBin
 };
 struct Result
 {
-  Config config;Params filters;BladeYawPeak::Result peak;
+  Config config;Params filters;BladeYawPeak::Result peak,customPeak;
+  std::array<BladeYawPeak::Result,8> sectorPeaks;size_t missingDirection=0;
   size_t unstable=0,steadyMissing=0;
   size_t input=0,accepted=0,missingBaseline=0,sparseBaseline=0,excludedPercent=0;
   size_t zeroAngle=0,outsidePairs=0,pairCandidates=0,unmatched=0;
@@ -91,9 +94,18 @@ inline int index(double value,double lo,double hi,double step)
 }
 inline std::pair<double,double> negativeRange(const Config& c)
 {return c.mirror?std::make_pair(-c.positiveHigh,-c.positiveLow):std::make_pair(c.negativeLow,c.negativeHigh);}
+inline bool inSector(double angle,double start,double end){
+  if(!std::isfinite(angle))return false;
+  const auto wrap=[](double v){v=std::fmod(v,360.);return v<0?v+360:v;};
+  if(std::abs(end-start)>=360)return true;
+  const double span=wrap(end-start),offset=wrap(angle-start);
+  return span>0&&offset<span;
+}
 inline void validate(const Config& c,const Params& p)
 {
   BladeYawPeak::validate(c.peak);
+  if(!std::isfinite(c.sectorStart)||!std::isfinite(c.sectorEnd)||c.sectorStart==c.sectorEnd)
+    throw std::runtime_error("自定义风向范围须非空，可跨0度");
   binCount(c.windLow,c.windHigh,c.windStep);binCount(c.angleLow,c.angleHigh,c.angleStep);
   if(c.simpleMode){
     if(c.windLow<0||c.angleLow< -180||c.angleHigh>=180||!std::isfinite(p.tolerance)||p.tolerance<0||p.end<p.start)
@@ -182,6 +194,7 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
     if(deltas.empty())return missing();
     auto mid=deltas.begin()+deltas.size()/2;std::nth_element(deltas.begin(),mid,deltas.end());return *mid;
   };
+  const double directionCadence=cadence(channels[Direction]);
   const double powerCadence=cadence(channels[Power]),angleCadence=cadence(channels[r.derivedAngle?Direction:Yaw]),headingCadence=cadence(channels[NacelleHeading]);
   std::array<size_t,NRoles> cursors{};double lastYaw=missing();
   for(size_t i=0;i<channels[Wind].size();++i){
@@ -222,6 +235,8 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
     if(c.rejectYaw&&read(YawActiveFlag)!=0){lastYaw=t;++r.rejected[YawActive];continue;}
     if(wind<c.windLow||wind>c.windHigh||angle<c.angleLow||angle>c.angleHigh){++r.rejected[Window];continue;}
     Sample s{t,wind,angle,power,missing(),missing(),missing(),day(t),index(wind,c.windLow,c.windHigh,c.windStep),{Wind,i}};
+    s.direction=read(Direction);
+    if(!std::isfinite(s.direction))++r.missingDirection;
     s.peakSettled=!c.rejectYaw||!std::isfinite(lastYaw)||t-lastYaw>=c.peak.settleSeconds;
     r.maxPowerLag=std::max(r.maxPowerLag,powerLag);r.maxAngleLag=std::max({r.maxAngleLag,angleLag,headingLag});
     r.samples.push_back(s);r.days.insert(s.day);++r.accepted;
@@ -303,6 +318,26 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
     }
   }
   r.peak=BladeYawPeak::analyze(r.samples,p,c.peak,c.windLow,c.windHigh,c.windStep,c.angleLow,c.angleHigh,c.angleStep,stop,c.baselineLow,c.baselineHigh,c.minBaselinePower);
+  if(!channels[Direction].empty()){
+    std::array<std::vector<Sample>,8> sectors;std::vector<Sample> custom;
+    size_t directionCursor=0;
+    for(const auto& value:r.samples){
+      canceled(stop);auto sample=value;
+      // Direction also requires overlap, time tolerance and no interpolation across gaps.
+      const auto& stream=channels[Direction];
+      if(sample.time<stream.front().x||sample.time>stream.back().x)continue;
+      match(stream,directionCursor,sample.time,p.tolerance,false);
+      if(directionCursor&&directionCursor<stream.size()&&stream[directionCursor].x!=sample.time&&
+         std::isfinite(directionCadence)&&stream[directionCursor].x-stream[directionCursor-1].x>3*directionCadence)continue;
+      for(int k=0;k<8;++k)if(inSector(sample.direction,k*45-22.5,k*45+22.5)){sectors[k].push_back(sample);break;}
+      if(inSector(sample.direction,c.sectorStart,c.sectorEnd))custom.push_back(sample);
+    }
+    auto compute=[&](const std::vector<Sample>& values){
+      return BladeYawPeak::analyze(values,p,c.peak,c.windLow,c.windHigh,c.windStep,c.angleLow,c.angleHigh,c.angleStep,stop,c.baselineLow,c.baselineHigh,c.minBaselinePower,&r.peak.referenceWind);
+    };
+    for(int k=0;k<8;++k)r.sectorPeaks[k]=compute(sectors[k]);
+    r.customPeak=compute(custom);
+  }
   if(c.steady&&r.peak.bands.empty()&&r.unstable)
     r.peak.outcome=r.steadyMissing?"稳态识别缺少桨距或转速，未生成峰值曲线；请关联测点或关闭稳态识别":"当前片段未通过稳态检查；可关闭稳态识别查看全部趋势";
 
