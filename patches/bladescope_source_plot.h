@@ -15,7 +15,7 @@ class Curve:public QwtPlotCurve {
 public:
  explicit Curve(const QString& name):QwtPlotCurve(name),key(name){}
  void drawSeries(QPainter* painter,const QwtScaleMap& x,const QwtScaleMap& y,const QRectF& rect,int from,int to)const override{
-  const auto labels=QCoreApplication::instance()->property("bladeScopeSourceLabels").toMap();if(!labels.contains(key)){QwtPlotCurve::drawSeries(painter,x,y,rect,from,to);return;}if(!dataSize())return;if(to<0)to=int(dataSize())-1;from=std::max(0,from);to=std::min(to,int(dataSize())-1);
+  const auto labels=QCoreApplication::instance()->property("bladeScopeSourceLabels").toMap();if(!labels.contains(key)){QwtPlotCurve::drawSeries(painter,x,y,rect,from,to);return;}if(!dataSize())return;if(to<0)to=int(dataSize())-1;from=std::max(0,from);to=std::min(to,int(dataSize())-1);if(from>to)return;
   const auto kind=labels.value(key).toMap().value("kind").toString();if(kind=="snapshot"){painter->save();painter->setPen(pen());painter->setBrush(pen().color());for(int i=from;i<=to;++i){const auto p=sample(i);const QPointF pos(x.transform(p.x()),y.transform(p.y()));if(rect.adjusted(-3,-3,3,3).contains(pos))painter->drawEllipse(pos,2,2);}painter->restore();return;}
   const auto breaks=QCoreApplication::instance()->property("bladeScopeSourceBreaks").toMap().value(key).toList();int start=from;
   for(const auto& value:breaks){double t=value.toDouble();if(t<=sample(from).x()||t>sample(to).x())continue;int lo=start,hi=to+1;while(lo<hi){int mid=lo+(hi-lo)/2;if(sample(mid).x()<t)lo=mid+1;else hi=mid;}part(painter,x,y,rect,start,lo-1);start=lo;}

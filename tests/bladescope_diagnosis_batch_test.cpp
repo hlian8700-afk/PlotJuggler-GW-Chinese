@@ -6,11 +6,11 @@ static void write(const QString& path,const QByteArray& bytes){QFile f(path);ass
 int main(){
  QTemporaryDir dir;assert(dir.isValid());const auto path=dir.filePath("recording.csv");
  write(path,"WindParkName: DEMO\nTurbineID: 2\nTimeStamp,speed\n0,120\n1,130\n2,140\n//END\n");
- BatchOptions options;options.scope={"demo","model",{}};options.beforeMs=1000;options.afterMs=1000;options.mappingsConfirmed=true;options.includePending=true;
+ BatchOptions options;options.scope={"明阳","model",{}};options.beforeMs=1000;options.afterMs=1000;options.mappingsConfirmed=true;options.includePending=true;
  BatchJob job;job.id="synthetic";job.tr=path;job.attempt=1;std::atomic_bool cancel{false};
  auto wave=readBatchWindow(job,options,{"speed","missing"},&cancel);assert(wave.center==1000&&wave.audit["read_passes"].toInt()==2&&wave.data.at("speed").size()==3&&!wave.data.count("missing"));
  job.manualCenter=true;job.center=1000;wave=readBatchWindow(job,options,{"speed"},&cancel);assert(wave.audit["read_passes"].toInt()==1);
- ConditionPack pack;pack.id="demo";pack.version="1";pack.vendor="demo";pack.model="model";ConditionRule rule;rule.id="speed";rule.title="invented";rule.primaryRole="speed";rule.unit="rpm";rule.source="synthetic";rule.state=RuleState::PendingValidation;rule.spec.threshold=100;rule.spec.maximumGapMs=1000;pack.rules<<rule;
+ ConditionPack pack;pack.id="demo";pack.version="1";pack.vendor="明阳";pack.model="model";ConditionRule rule;rule.id="speed";rule.title="invented";rule.primaryRole="speed";rule.unit="rpm";rule.source="synthetic";rule.state=RuleState::PendingValidation;rule.spec.threshold=100;rule.spec.maximumGapMs=1000;pack.rules<<rule;
  pack=parseConditionPack(QJsonDocument(conditionPackJson(pack)).toJson());QMap<QString,RoleBinding> bindings;bindings["speed"]={"speed","rpm",1,0};
  auto result=runBatchJob(job,pack,bindings,options,&cancel);assert(result.error.isEmpty()&&result.report["numerical_results"].toArray()[0].toObject()["ran"].toBool());
  options.outputDirectory=dir.path();result=runBatchJob(job,pack,bindings,options,&cancel);assert(!result.reportPath.isEmpty()&&QFileInfo::exists(result.reportPath));auto repeated=runBatchJob(job,pack,bindings,options,&cancel);assert(repeated.state==QString::fromUtf8("失败")&&!repeated.error.isEmpty());

@@ -1,6 +1,8 @@
 #pragma once
 #include "bladescope_diagnosis_fusion.h"
 #include <functional>
+#include <optional>
+#include "bladescope_source_core.h"
 namespace BladeDiagnosisUI {
 struct BatchJob {QString id,tr,sc,actions;bool manualCenter=false;qint64 center=0;int attempt=0;};
 struct BatchOptions {
@@ -32,7 +34,22 @@ inline qint64 filenameCenter(const QString& path,const ImportOptions& time){
 inline QString metaKey(QString name){name=name.trimmed();if(name=="WindTurbineNumber"||name=="TurbineNumber"||name=="TurbineID")return "unit";if(name=="TurbineStyle")return "model";if(name=="ProgramVersion"||name=="SoftVersion")return "firmware";if(name=="Controller")return "controller";if(name=="WindParkName")return "park";return {};}
 inline void captureMetadata(QMap<QString,QString>& metadata,const QString& line){const int separator=line.indexOf(':');if(separator<0)return;auto name=line.left(separator).trimmed();if(name.startsWith("SeqNo,"))name=name.mid(6).trimmed();const auto key=metaKey(name);if(!key.isEmpty())metadata[key]=line.mid(separator+1).trimmed();}
 inline void batchCancelled(const std::atomic_bool* cancel){if(BladeDiagnosis::trialCancelled(cancel))throw std::runtime_error("已取消");}
+inline std::optional<WaveWindow> readSharedBatchWindow(const BatchJob& job,const BatchOptions& options,const QSet<QString>& requested,const std::atomic_bool* cancel){
+  auto p=BladeSource::probe(job.tr);if(!p.known)return {};packCheck(p.format!="goldwind-ofile","O_file是统计/事件记录，不能直接套用连续录波诊断规则；请在数据源结果区查看证据");
+  auto vendor=QString::fromStdString(options.scope.vendor).trimmed();const auto lower=vendor.toLower();if(lower=="goldwind")vendor="金风";else if(lower=="mingyang")vendor="明阳";else if(lower=="envision")vendor="远景";else if(lower=="crrc")vendor="中车";packCheck(vendor==p.vendor,"批量声明厂家与识别厂家不同，未混用规则");
+  BladeSource::Options config;config.all=false;config.confirmed=true;config.utcOffset=options.time.utcOffsetSeconds;config.maxPoints=8000000;
+  if(p.format=="goldwind-buffersave"){
+    auto* app=QCoreApplication::instance();const auto profile=app?QJsonDocument::fromJson(app->property("bladeScopeSources").toByteArray()).object().value(p.path).toObject():QJsonObject{};packCheck(profile["size"].toDouble()==QFileInfo(p.path).size()&&profile["modified"].toString()==QFileInfo(p.path).lastModified().toString(Qt::ISODateWithMs),"buffersave请先在主界面确认该文件的采样单位、周期与零点，文件变化后需重新确认");const auto o=profile["options"].toObject();config.timing.unit=static_cast<BladeBufferSave::Timing::Unit>(o["unit"].toInt());config.timing.periodMs=o["period_ms"].toDouble();config.timing.zeroUtc=o["zero"].toDouble();config.timing.confirmed=true;
+  }
+  qint64 center=job.manualCenter?job.center:filenameCenter(job.tr,options.time);int passes=1;
+  if(center==std::numeric_limits<qint64>::min()){auto scanned=BladeSource::read(p,config,cancel);packCheck(std::isfinite(scanned.start)&&std::isfinite(scanned.end),"无法确定源数据时间范围");center=qRound64((scanned.start+(scanned.end-scanned.start)/2)*1000);++passes;}
+  QMap<QString,QString> requestedColumns;for(const auto& field:requested){QStringList matches;for(const auto& c:p.columns)if(field==c.key||field==c.raw||(field.contains("/"+p.format+"/")&&field.endsWith("/"+c.key)))matches<<c.key;if(matches.size()==1){requestedColumns[field]=matches[0];config.selected.insert(matches[0]);}else packCheck(matches.size()<2,"批量字段匹配到多个表/通道，请使用含表名的字段键");}
+  config.from=(center-options.beforeMs)/1000.;config.until=(center+options.afterMs)/1000.;config.boundaries=true;auto source=BladeSource::read(p,config,cancel);WaveWindow result;result.center=center;for(auto i=requestedColumns.begin();i!=requestedColumns.end();++i){const auto points=source.series.value(i.value()).points;auto& target=result.data[i.key()];packCheck(points.size()<=options.maximumSamplesPerField+2,"单个批量测点超过窗口样本上限");for(const auto& point:points)target.push_back({point.t,point.y});}
+  for(auto i=source.source.metadata.begin();i!=source.source.metadata.end();++i){auto key=metaKey(i.key());if(!key.isEmpty())result.metadata[key]=i.value();}if(source.source.metadata.contains("turbid"))result.metadata["unit"]=source.source.metadata["turbid"];result.audit=BladeSource::audit(source);result.audit["shared_reader"]=true;result.audit["read_passes"]=passes;return result;
+}
 inline WaveWindow readBatchWindow(const BatchJob& job,const BatchOptions& options,const QSet<QString>& requested,const std::atomic_bool* cancel){
+  packCheck(!job.tr.startsWith("\\\\")&&!job.tr.startsWith("//"),"此阶段批量仅支持本地文件");
+  if(auto shared=readSharedBatchWindow(job,options,requested,cancel))return *shared;
   packCheck(!job.tr.startsWith("\\\\")&&!job.tr.startsWith("//"),"此阶段仅支持本地文件；共享目录超时隔离尚未接入");QFile file(job.tr);packCheck(file.open(QIODevice::ReadOnly),"录波文件无法打开");packCheck(file.size()<=2LL*1024*1024*1024,"单个录波文件超过 2 GiB 上限");
   const QFileInfo initialInfo(job.tr);WaveWindow output;const auto codec=fileCodec(file,options.encoding);qint64 center=job.manualCenter?job.center:filenameCenter(job.tr,options.time);bool needScan=center==std::numeric_limits<qint64>::min();int passes=needScan?2:1;
   QStringList header;QChar delimiter;int timeIndex=-1;QMap<QString,int> columns;quint64 rows=0;double first=std::numeric_limits<double>::infinity(),last=-first;
@@ -102,3 +119,4 @@ inline QVector<BatchResult> runBatchQueue(QVector<BatchJob> jobs,ConditionPack p
 }
 
 }
+

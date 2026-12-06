@@ -21,3 +21,7 @@ jobs:
           /tmp/source-test
           g++ -std=c++17 -fPIC -UNDEBUG -I patches tests/bladescope_source_ui_test.cpp $(pkg-config --cflags --libs Qt5Widgets Qt5Sql Qt5Xml) -o /tmp/source-ui-test
           /tmp/source-ui-test
+          g++ -std=c++17 -fPIC -UNDEBUG -I patches tests/bladescope_diagnosis_batch_test.cpp $(pkg-config --cflags --libs Qt5Core Qt5Sql) -o /tmp/batch-test
+          /tmp/batch-test
+      - name: Package reusable parser validation executable
+        run: gzip -c /tmp/source-test | base64 | sed 's/^/BSBIN /'
