@@ -303,6 +303,9 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
     }
   }
   r.peak=BladeYawPeak::analyze(r.samples,p,c.peak,c.windLow,c.windHigh,c.windStep,c.angleLow,c.angleHigh,c.angleStep,stop,c.baselineLow,c.baselineHigh,c.minBaselinePower);
+  if(c.steady&&r.peak.bands.empty()&&r.unstable)
+    r.peak.outcome=r.steadyMissing?"稳态识别缺少桨距或转速，未生成峰值曲线；请关联测点或关闭稳态识别":"当前片段未通过稳态检查；可关闭稳态识别查看全部趋势";
+
   return r;
 }
 }

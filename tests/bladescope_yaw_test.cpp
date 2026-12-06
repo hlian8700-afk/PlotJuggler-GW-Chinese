@@ -52,6 +52,10 @@ int main()
   assert(derivedResult.derivedAngle&&derivedResult.accepted==fixture(0)[Wind].size());
   auto clipped=fixture(0);clipped[PowerLimitKW]=clipped[Power];Params limited=p;limited.rated=6000;limited.rejectFlags=true;
   auto blocked=BladeYaw::analyze(clipped,limited,c,{},day);assert(blocked.accepted==0&&blocked.setpointLimited>0);
+  auto steadyData=fixture(0);auto steadyConfig=c;steadyConfig.steady=true;
+  auto missingSteady=BladeYaw::analyze(steadyData,p,steadyConfig,{},day);
+  assert(missingSteady.unstable==missingSteady.accepted&&missingSteady.steadyMissing==missingSteady.accepted);
+  assert(missingSteady.peak.used==0);
   c.baselineMode=1;p.reference={{6,500},{9,2000}};
   auto standard=BladeYaw::analyze(fixture(0),p,c,{},day);assert(standard.missingBaseline==0);
   std::atomic_bool stop{true};bool canceled=false;

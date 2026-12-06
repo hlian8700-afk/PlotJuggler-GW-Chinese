@@ -2,6 +2,7 @@
 #include "bladescope_trend.h"
 #include "bladescope_fit_xlsx.h"
 #include <QHelpEvent>
+#include <QGroupBox>
 #include <QToolTip>
 #include "bladescope_time_display.h"
 #include <QSaveFile>
