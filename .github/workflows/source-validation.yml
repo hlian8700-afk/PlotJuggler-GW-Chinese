@@ -1,0 +1,21 @@
+name: Multi-vendor source validation
+on:
+  push:
+    branches: [feature/multi-vendor-sources]
+    paths: ['patches/bladescope_source*.h', 'tests/bladescope_source*', '.github/workflows/source-validation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt
+        run: sudo apt-get update -qq && sudo apt-get install -y qtbase5-dev libqt5sql5-sqlite
+      - name: Verify all eight source formats
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          g++ -std=c++17 -fPIC -UNDEBUG -I patches tests/bladescope_source_test.cpp $(pkg-config --cflags --libs Qt5Core Qt5Sql) -o /tmp/source-test
+          /tmp/source-test
