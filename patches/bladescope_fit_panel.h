@@ -14,6 +14,7 @@
 #include "bladescope_yaw_ui.h"
 #include "bladescope_pitch_panel.h"
 #include "bladescope_curve_library_ui.h"
+#include "bladescope_auto_fill.h"
 #include "bladescope_ui_shared.h"
 #include "qwt_legend.h"
 #include "qwt_plot_marker.h"
@@ -359,9 +360,6 @@ class Panel : public QWidget
     std::array<QComboBox*,NRoles> selectors;
     for(int i=0;i<NRoles;++i){
       auto* label=new QTableWidgetItem(roles()[i]);label->setToolTip(roles()[i]);label->setFlags(Qt::ItemIsEnabled);
-      const auto requiredRoles=kind->currentIndex()<NKind?required(kind->currentIndex(),parameters()):std::vector<int>{};
-      const bool requiredHere=kind->currentIndex()==M56?(i==Wind||i==Power||i==Yaw):std::find(requiredRoles.begin(),requiredRoles.end(),i)!=requiredRoles.end();
-      if(resolve(i,names,aliases).isEmpty()&&requiredHere)label->setForeground(QColor("#d64545"));
       if(i==NacelleHeading||i==PowerLimitKW)label->setToolTip(i==NacelleHeading?"M56 可选：已有对风角时留空。缺少时与同基准绝对风向相减。":"M56 可选：允许输出的功率值，单位 kW；不能填 0/1 限功率状态。");mapping->setItem(i,0,label);
       auto* combo=new QComboBox;combo->setEditable(true);combo->addItems(names);
       combo->completer()->setFilterMode(Qt::MatchContains);combo->setInsertPolicy(QComboBox::NoInsert);
@@ -370,6 +368,76 @@ class Panel : public QWidget
       auto lim=config.value("limit"+QString::number(i)).toArray();
       for(int j=0;j<2;++j)mapping->setItem(i,j+2,new QTableWidgetItem(lim.size()==2?num(lim[j].toDouble()):QString()));
     }
+    std::vector<BladeAuto::Signal> autoSignals;
+    const auto signalMeta=qApp->property("bladeScopeSourceLabels").toMap();
+    for(const auto& name:names){
+      const auto found=source.numeric.find(name.toStdString());bool valid=false;
+      if(found!=source.numeric.end())for(size_t n=0;n<found->second.size();++n){const auto pt=found->second.at(n);if(std::isfinite(pt.x)&&std::isfinite(pt.y)){valid=true;break;}}
+      auto meta=signalMeta.value(name).toMap();
+      if(meta.value("cn").toString().isEmpty())meta["cn"]=aliases.value(name);
+      autoSignals.push_back({name,meta.value("raw",name).toString(),meta.value("cn",aliases.value(name)).toString(),
+        meta.value("unit").toString(),meta.value("kind").toString(),valid});
+    }
+    auto resolveEdited=[&](QString text){
+      QStringList matches;
+      for(const auto& token:text.split(';',Qt::SkipEmptyParts))for(const auto& s:autoSignals){
+        if(!s.valid)continue;const auto value=token.trimmed();
+        if(s.key.compare(value,Qt::CaseInsensitive)==0){matches=QStringList{s.key};return matches;}
+        if(s.raw.compare(value,Qt::CaseInsensitive)==0||s.cn==value)if(!matches.contains(s.key))matches<<s.key;
+      }
+      return matches;
+    };
+    auto* autoActions=new QHBoxLayout;auto* autoFill=new QPushButton("自动识别填充测点");
+    auto* undoFill=new QPushButton("撤销自动填充");undoFill->setEnabled(false);
+    auto* mappingStatus=new QLabel;mappingStatus->setWordWrap(true);
+    autoActions->addWidget(autoFill);autoActions->addWidget(undoFill);autoActions->addWidget(mappingStatus,1);
+    mappingLayout->insertLayout(0,autoActions);
+    auto refreshMapping=[&]{
+      int found=0,pending=0,missing=0;
+      for(int role=0;role<NRoles;++role){
+        const auto matches=resolveEdited(selectors[role]->currentText());auto* item=mapping->item(role,0);
+        const bool uncertain=selectors[role]->property("autoPending").toBool()||matches.size()>1;
+        QString detail=roles()[role];
+        if(uncertain){item->setForeground(QColor("#2878d0"));++pending;detail+="\n待核对："+selectors[role]->property("autoReason").toString();}
+        else if(matches.isEmpty()){item->setForeground(QColor("#d64545"));++missing;detail+="\n未关联、名称不存在或没有有效数值";}
+        else{item->setForeground(d.palette().brush(QPalette::Text));++found;detail+="\n当前有效关联："+matches.front();}
+        if(role==NacelleHeading)detail+="\nM56可选，缺少直接对风角时才使用。";
+        if(role==PowerLimitKW)detail+="\n可选kW功率限值，不能填限功率状态码。";
+        item->setToolTip(detail);selectors[role]->setToolTip(detail);
+      }
+      mappingStatus->setText(QString("有效 %1，待核对 %2，缺失 %3；红色缺失，蓝色待核对").arg(found).arg(pending).arg(missing));
+    };
+    for(int role=0;role<NRoles;++role){
+      connect(selectors[role],&QComboBox::currentTextChanged,&d,[&,role](const QString&){refreshMapping();});
+      connect(selectors[role]->lineEdit(),&QLineEdit::editingFinished,&d,[&,role]{if(resolveEdited(selectors[role]->currentText()).size()==1){selectors[role]->setProperty("autoPending",false);refreshMapping();}});
+      connect(selectors[role],qOverload<int>(&QComboBox::activated),&d,[&,role](int){selectors[role]->setProperty("autoPending",false);refreshMapping();});
+    }
+    QStringList beforeFill;std::array<QVariant,NRoles> pendingBefore,reasonsBefore;
+    connect(autoFill,&QPushButton::clicked,&d,[&]{
+      if(names.isEmpty()){QMessageBox::information(&d,"自动识别","请先加载录波数据");return;}
+      beforeFill.clear();
+      for(int role=0;role<NRoles;++role){beforeFill<<selectors[role]->currentText();pendingBefore[role]=selectors[role]->property("autoPending");reasonsBefore[role]=selectors[role]->property("autoReason");}
+      for(int role=0;role<NRoles;++role){
+        const auto matches=resolveEdited(selectors[role]->currentText());
+        if(matches.size()==1&&!selectors[role]->property("autoPending").toBool())continue;
+        const auto candidates=BladeAuto::candidates(role,autoSignals);QStringList evidence;
+        for(const auto& c:candidates)evidence<<c.key+"："+c.reason;
+        const bool certain=candidates.size()==1&&candidates[0].score>=95&&!candidates[0].ambiguous;
+        selectors[role]->setProperty("autoPending",!candidates.empty()&&!certain);
+        selectors[role]->setProperty("autoReason",evidence.join("\n"));
+        if(!certain&&!candidates.empty()){
+          for(int j=int(candidates.size())-1;j>=0;--j){int index=selectors[role]->findText(candidates[size_t(j)].key);if(index>=0)selectors[role]->removeItem(index);selectors[role]->insertItem(0,candidates[size_t(j)].key);}
+        }
+        selectors[role]->setEditText(certain?candidates[0].key:QString());
+      }
+      undoFill->setEnabled(true);refreshMapping();
+    });
+    connect(undoFill,&QPushButton::clicked,&d,[&]{
+      for(int role=0;role<NRoles&&role<beforeFill.size();++role){
+        selectors[role]->setProperty("autoPending",pendingBefore[role]);selectors[role]->setProperty("autoReason",reasonsBefore[role]);selectors[role]->setEditText(beforeFill[role]);}
+      undoFill->setEnabled(false);refreshMapping();
+    });
+    refreshMapping();
     connect(groupBox,qOverload<int>(&QComboBox::currentIndexChanged),&d,[&](int index){
       QStringList subset;
       if(!index)subset=names;
@@ -557,6 +625,40 @@ class Panel : public QWidget
       return sheet;
     };
     QJsonObject selectedCurve=config.value("referenceSelection").toObject();
+    QJsonObject parameterAudit=config.value("parameterAutoFill").toObject();
+    auto* parameterActions=new QHBoxLayout;auto* identifyParameters=new QPushButton("自动识别填充参数");auto* undoParameters=new QPushButton("撤销参数填充");undoParameters->setEnabled(false);
+    parameterActions->addWidget(identifyParameters);parameterActions->addWidget(undoParameters);parameterActions->addStretch();parameterLayout->insertLayout(0,parameterActions);
+    QMap<QString,QString> parameterBefore;QJsonObject auditBefore;
+    connect(undoParameters,&QPushButton::clicked,&d,[&]{for(auto it=parameterBefore.begin();it!=parameterBefore.end();++it){fields[it.key()]->setText(it.value());fields[it.key()]->setStyleSheet({});fields[it.key()]->setToolTip({});}parameterAudit=auditBefore;undoParameters->setEnabled(false);});
+    connect(identifyParameters,&QPushButton::clicked,&d,[&]{
+      if(selectedCurve.isEmpty()){QMessageBox::information(&d,"参数识别","请先在标准功率曲线页应用当前机型曲线");return;}
+      auto suggestions=BladeAuto::parameters(selectedCurve);
+      QDialog review(&d);review.setWindowTitle("核对参数建议");review.resize(850,480);QVBoxLayout layout(&review);
+      QLabel note("默认保留已填写值。蓝色为推断值或与现有值冲突，勾选后采用；曲线末尾零值不用于推断切出风速。");note.setWordWrap(true);layout.addWidget(&note);
+      QTableWidget table(int(suggestions.size()),5);table.setHorizontalHeaderLabels({"采用","参数","当前值","建议值","依据"});layout.addWidget(&table);
+      for(int row=0;row<int(suggestions.size());++row){
+        const auto& v=suggestions[size_t(row)];auto* use=new QTableWidgetItem;use->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable);
+        use->setCheckState(v.explicitValue&&fields[v.key]->text().trimmed().isEmpty()?Qt::Checked:Qt::Unchecked);table.setItem(row,0,use);
+        const QMap<QString,QString> titles{{"rated","额定功率 kW"},{"diameter","叶轮直径 m"},{"rho","参考空气密度 kg/m³"},{"cutIn","切入风速 m/s"},{"ratedWind","额定风速 m/s"},{"cutOut","切出风速 m/s"}};
+        const QStringList cells{titles.value(v.key,v.key),fields[v.key]->text(),num(v.value),v.reason};
+        for(int col=0;col<4;++col){auto* item=new QTableWidgetItem(cells[col]);item->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
+          if(!v.explicitValue||(!fields[v.key]->text().isEmpty()&&fields[v.key]->text().toDouble()!=v.value))item->setForeground(QColor("#2878d0"));table.setItem(row,col+1,item);}
+      }
+      table.resizeColumnsToContents();
+      QLabel unavailable("变比、额定转速、效率需要厂家资料。空气密度和切出风速只采用明确元信息；数据表中的估算或假设不自动认定为机组参数。");unavailable.setWordWrap(true);layout.addWidget(&unavailable);
+      QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);layout.addWidget(&buttons);
+      connect(&buttons,&QDialogButtonBox::accepted,&review,&QDialog::accept);connect(&buttons,&QDialogButtonBox::rejected,&review,&QDialog::reject);
+      if(review.exec()!=QDialog::Accepted)return;
+      auto staged=captureParameters();QJsonObject values;
+      for(int row=0;row<int(suggestions.size());++row)if(table.item(row,0)->checkState()==Qt::Checked){const auto& v=suggestions[size_t(row)];staged[v.key]=v.value;values[v.key]=v.value;}
+      if(values.isEmpty())return;
+      const double ci=staged.value("cutIn").toDouble(),rw=staged.value("ratedWind").toDouble(),co=staged.value("cutOut").toDouble();
+      if((rw>0&&ci>=rw)||(co>0&&rw>=co)||(co>0&&ci>=co)){QMessageBox::warning(&d,"参数建议","切入、额定、切出风速顺序不合理，请分项核对后重试");return;}
+      parameterBefore.clear();auditBefore=parameterAudit;
+      for(auto it=values.begin();it!=values.end();++it){parameterBefore[it.key()]=fields[it.key()]->text();fields[it.key()]->setText(num(it.value().toDouble()));fields[it.key()]->setStyleSheet("color:#2878d0");fields[it.key()]->setToolTip("由标准曲线识别并经用户选用，请确认适用于当前机组");}
+      parameterAudit=QJsonObject{{"curve",selectedCurve.value("id")},{"model",selectedCurve.value("model")},{"values",values}};undoParameters->setEnabled(true);
+    });
+
     auto* curveLibrary=new BladeCurves::Picker([&](QJsonObject entry){
       selectedCurve=entry;
       CurveSheet chosen{{QStringList{"机型",entry["model"].toString()},QStringList{"厂家",entry["vendor"].toString()},
@@ -600,6 +702,7 @@ class Panel : public QWidget
       auto next=config;
       auto invalid=[&](QString t){QMessageBox::warning(&d,d.windowTitle(),t);};
       next["m56_config"]=yawSettings->values();
+      next["parameterAutoFill"]=parameterAudit;
       try {
         for(int i=0;i<NRoles;++i) next.remove("limit"+QString::number(i));
         for(const auto& key:fields.keys()) next.remove(key);
@@ -764,7 +867,7 @@ class Panel : public QWidget
   }
   QVector<QStringList> yawMetadata() const
   {
-    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.36"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
+    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.37"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
       {"残差显示单位",yawUnit->currentText()},{"配对指标单位","kW"},{"风速段",yawWind->currentText()}};
     if(!yawActive)return rows;
     const auto& r=*yawActive;const auto& c=r.config;
