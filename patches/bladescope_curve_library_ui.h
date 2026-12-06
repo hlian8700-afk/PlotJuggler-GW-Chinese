@@ -42,7 +42,7 @@ class Picker:public QWidget{
  void preview(){
   const auto c=selected();QVector<QPointF> points;double peak=0;
   for(const auto& p:c["points"].toArray()){const auto a=p.toArray();points.append({a[0].toDouble(),a[1].toDouble()});peak=std::max(peak,a[1].toDouble());}
-  curve->setSamples(points);plot->setAxisAutoScale(QwtPlot::xBottom);plot->setAxisAutoScale(QwtPlot::yLeft);plot->replot();
+  curve->setSamples(points);plot->setAxisScale(QwtPlot::xBottom,0,20);plot->setAxisAutoScale(QwtPlot::yLeft);plot->replot();
   info->setText(c.isEmpty()?"请选择曲线；当前分析的曲线不会自动改变":QString("%1｜%2｜%3个点｜最高 %4 kW\n来源 %5，工作表序号 %6，%7列；缺失 %8 点（不补零）；预览按原始采样点连线\n%9\n%10")
     .arg(c["vendor"].toString(),c["model"].toString()).arg(points.size()).arg(peak)
     .arg(c["source"].toString()).arg(c["sheetIndex"].toInt()).arg(c["column"].toString()).arg(c["missing"].toInt())

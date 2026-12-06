@@ -1298,7 +1298,9 @@ class Panel : public QWidget
       layer(QStringLiteral("对比 ")+pair.first,path,3,QColor::fromHsv(int((125+67*i)%360),180,205),
             k==M12?QwtPlotCurve::Dots:QwtPlotCurve::Lines,false,comparisonScale(pair.first));
     }
-    plot->setKeepRatioXY(k==M11);plot->zoomOut(false);plot->replot();
+    plot->setKeepRatioXY(k==M11);plot->zoomOut(false);
+    if(k==M01&&!r.raw.empty()){auto rect=plot->currentBoundingRect();rect.setLeft(0);rect.setRight(20);plot->setZoomRectangle(rect,false);}
+    plot->replot();
     QString summary=QStringLiteral("有效 %1　已筛除 %2　标注 %3").arg(qulonglong(r.raw.size())).arg(qulonglong(r.rejected)).arg(qulonglong(markedCount));
     if(k==M32)summary+=QStringLiteral("　%4　拟合样本 %1　最低转速 %2 rpm / 最低功率 %3 kW（仅筛拟合）")
       .arg(qulonglong(r.fitSamples)).arg(num(p.powerFitMinRpm),num(p.powerFitMinPower)).arg(p.powerSmooth?QStringLiteral("平滑趋势拟合"):QStringLiteral("分箱插值"));
