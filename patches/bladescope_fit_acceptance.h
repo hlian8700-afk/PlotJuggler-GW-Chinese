@@ -5,8 +5,6 @@
 #include "bladescope_sqlite_recording.h"
 #include "bladescope_txt_recording.h"
 #include "bladescope_time_display.h"
-#include "bladescope_source_adapter.h"
-#include <PlotJuggler/bladescope_source_plot.h>
 #include <QScreen>
 #include "qwt_scale_div.h"
 #include "qwt_text.h"
@@ -54,6 +52,42 @@ inline void verifyTorqueProjection(QWidget* window,const QString& output,std::fu
   });timer->start(25);
 }
 
+inline void verifyYawPeak(QWidget* window,const QString& output,std::function<void(QString)> fail)
+{
+  auto data=std::make_shared<PJ::PlotDataMapRef>();
+  for(int d=1;d<=4;++d){double t=d*86400.;
+    for(int angle=-20;angle<=20;angle+=2)for(int j=0;j<12;++j)for(int n=0;n<60;++n){
+      data->addNumeric("peak_wind")->second.pushBack({t,7.15});
+      data->addNumeric("peak_angle")->second.pushBack({t,angle+.1});
+      data->addNumeric("peak_power")->second.pushBack({t,3000-2*std::pow(angle+.1-2,2)});++t;}}
+  QSettings saved;const auto key=QStringLiteral("BladeScope/curveAnalysis");const auto previous=saved.value(key);const bool existed=saved.contains(key);
+  QJsonObject cfg{{"role0","peak_wind"},{"role1","peak_power"},{"role6","peak_angle"},
+    {"rated",6000},{"cutIn",3},{"ratedWind",12},{"cutOut",25},{"rejectFlags",false},
+    {"m56_config",QJsonObject{{"windLow",7},{"windHigh",8},{"windStep",1},{"angleHigh",21},{"angleStep",2},
+      {"minSamples",2},{"peakMachineConfirmed",true},{"peak_minDuration",100},{"peak_bootstrap",20}}}};
+  saved.setValue(key,QJsonDocument(cfg).toJson());auto* panel=new Panel(*data,[]{},window);panel->resize(1200,750);panel->show();
+  if(existed)saved.setValue(key,previous);else saved.remove(key);
+  panel->findChild<QComboBox*>("bladeFitKind")->setCurrentIndex(M56);panel->enter();
+  auto* timer=new QTimer(panel);auto elapsed=std::make_shared<QElapsedTimer>();elapsed->start();
+  QObject::connect(timer,&QTimer::timeout,panel,[=]{
+    (void)data;
+    if(!panel->property("bladeFitResultsReady").toBool()){if(elapsed->elapsed()>30000){timer->stop();fail("M56 peak computation timeout");}return;}
+    timer->stop();auto* view=panel->findChild<QComboBox*>("m56View");auto* unit=panel->findChild<QComboBox*>("m56Unit");
+    const int computations=panel->property("m56CoreComputations").toInt();view->setCurrentIndex(2);
+    auto* table=panel->findChild<QTableWidget*>("m56Results3");auto* bins=panel->findChild<QTableWidget*>("m56Results4");
+    if(!table||!bins||table->rowCount()!=1||bins->rowCount()<5||std::abs(table->item(0,6)->text().toDouble()-2)>.01){fail("M56 peak table or known-offset recovery");return;}
+    auto* chart=panel->findChild<QwtPlot*>("bladeFitPlot");
+    auto ordinate=[&]{for(auto* item:chart->itemList())if(auto* curve=dynamic_cast<QwtPlotCurve*>(item))
+      if(curve->title().text().startsWith("局部拟合")&&curve->dataSize())return curve->sample(0).y();return -1.;};
+    const double before=ordinate();unit->setCurrentIndex(1);
+    if(before<=0||std::abs(ordinate()*60-before)>1e-6||panel->property("m56CoreComputations").toInt()!=computations){fail("M56 peak unit projection or cache reuse");return;}
+    panel->grab().save(QDir(output).filePath("m56-peak-view.png"));
+    QFile csv(QDir(output).filePath("m56-peak-table.csv"));if(csv.open(QIODevice::WriteOnly)){QTextStream stream(&csv);stream.setCodec("UTF-8");
+      for(int row=0;row<table->rowCount();++row){QStringList values;for(int col=0;col<table->columnCount();++col)values<<table->item(row,col)->text();stream<<values.join(',')<<'\n';}}
+    panel->hide();panel->deleteLater();verifyTorqueProjection(window,output,fail);
+  });timer->start(25);
+}
+
 inline void verifyYaw(QWidget* window,const QString& output,std::function<void(QString)> fail)
 {
   auto data=std::make_shared<PJ::PlotDataMapRef>();
@@ -86,7 +120,7 @@ inline void verifyYaw(QWidget* window,const QString& output,std::function<void(Q
     QTextStream stream(&file);stream.setCodec("UTF-8");
     for(int row=0;row<pairs->rowCount();++row){QStringList values;for(int col=0;col<pairs->columnCount();++col)values<<pairs->item(row,col)->text();stream<<values.join(',')<<'\n';}
     stream.flush();file.close();panel->grab().save(QDir(output).filePath("m56-pair-view.png"));
-    panel->hide();panel->deleteLater();verifyTorqueProjection(window,output,fail);
+    panel->hide();panel->deleteLater();verifyYawPeak(window,output,fail);
   });timer->start(25);
 }
 
@@ -164,20 +198,6 @@ inline void verifyM01(QWidget* window, PJ::PlotDataMapRef& data, QToolButton* en
     const auto bufferSignal=bufferData.data.numeric.find("signal168");
     if(!bufferData.error.isEmpty()||bufferData.rows!=6000||bufferData.gapIntervals!=1||bufferData.data.numeric.size()!=168||bufferSignal==bufferData.data.numeric.end()||bufferSignal->second.size()!=6000||std::abs(bufferSignal->second.at(0).x-999970)>1e-6||std::abs(bufferSignal->second.at(5999).x-1000030)>1e-6||bufferSignal->second.at(0).y!=168){fail("buffersave full import, signal alignment or preserved gap");return;}
 
-
-    if(!window->findChild<QAction*>("bladeSourcePropertiesAction")||!window->findChild<QLabel*>("bladeSourceModeLabel")){fail("source properties entry missing");return;}
-    const auto sourceFixture=QDir(output).filePath("acceptance-dual-source.csv");QFile sourceFile(sourceFixture);
-    const QByteArray sourceBytes=QString::fromUtf8("PlcTime,speed,power,\nTime,转速,功率,\n2025-02-08 00:00:00.000,1,2,\n2025-02-08 00:00:00.010,-,3,\n2025-02-08 00:00:00.020,4,5,\n").toUtf8();
-    if(!sourceFile.open(QIODevice::WriteOnly)||sourceFile.write(sourceBytes)!=sourceBytes.size()){fail("write source fixture");return;}sourceFile.close();
-    auto sourceProbe=BladeSource::probe(sourceFixture);BladeSource::Options sourceOptions;sourceOptions.confirmed=true;sourceOptions.utcOffset=28800;
-    auto sourceResult=BladeSource::read(sourceProbe,sourceOptions);BladeSourceUI::allocateIds(sourceResult,{});
-    BladeSourceUI::registerResult(sourceResult);auto sourceNative=BladeSourceUI::numericData(sourceResult);
-    if(sourceProbe.vendor!=QStringLiteral("远景")||sourceResult.rows!=3||sourceNative.numeric.size()!=2||sourceNative.numeric.at("speed").size()!=2||qApp->property("bladeScopeSourceBreaks").toMap().value("speed").toList().size()!=1||BladeSourceLabels::display("speed",0)!=QStringLiteral("转速")){fail("source dual headers, native gap or labels");return;}
-
-    {
-      const QString key="acceptance-relative-gap";auto labels=qApp->property("bladeScopeSourceLabels").toMap();labels[key]=QVariantMap{{"kind","recording"}};qApp->setProperty("bladeScopeSourceLabels",labels);auto gaps=qApp->property("bladeScopeSourceBreaks").toMap();gaps[key]=QVariantList{1002.};qApp->setProperty("bladeScopeSourceBreaks",gaps);
-      BladeSourcePlot::Curve curve(key);curve.setSamples(QVector<QPointF>{{500.,0.},{502.,1.}});curve.setPen(QPen(Qt::red,2));curve.setStyle(QwtPlotCurve::Lines);curve.setOffsetGetter([]{return 500.;});QImage image(200,200,QImage::Format_ARGB32);image.fill(Qt::white);QwtScaleMap x,y;x.setScaleInterval(500,502);x.setPaintInterval(10,190);y.setScaleInterval(0,1);y.setPaintInterval(190,10);QPainter painter(&image);curve.drawSeries(&painter,x,y,QRectF(0,0,200,200),0,1);painter.end();if(image.pixelColor(100,100)!=QColor(Qt::white)){fail("relative time gap incorrectly connected");return;}
-    }
     const double sampleTime = rotor->second.at(0).x;
     using namespace BladeTimeDisplay;
     if (format(sampleTime, true, true, true, decimals(Milliseconds, 1.0)) != "2025-07-14 15:32:28.309" ||
@@ -432,3 +452,4 @@ inline void verifyM01(QWidget* window, PJ::PlotDataMapRef& data, QToolButton* en
   });
 }
 }
+

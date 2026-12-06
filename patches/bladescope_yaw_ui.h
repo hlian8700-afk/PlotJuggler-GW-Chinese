@@ -1,5 +1,12 @@
 #pragma once
 #include "bladescope_yaw_analysis.h"
+#include <QJsonObject>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QScrollArea>
+#include <QFormLayout>
+#include <QVBoxLayout>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QSignalBlocker>
@@ -20,6 +27,15 @@ inline Config config(const QJsonObject& o)
   c.deadband=n("deadband",1);c.minCoverage=n("minCoverage",.5);c.mixedFraction=n("mixedFraction",.3);
   c.minSamples=int(n("minSamples",20));c.baselineMode=int(n("baselineMode",0));
   c.mirror=o.value("mirror").toBool(true);c.poolDates=o.value("poolDates").toBool();c.groupDates=o.value("groupDates").toBool(true);c.rejectYaw=o.value("rejectYaw").toBool();
+  auto& f=c.peak;f.machineConfirmed=o.value("peakMachineConfirmed").toBool(false);
+#define BS_PEAK_NUM(field) f.field=n("peak_" #field,f.field)
+  BS_PEAK_NUM(blockSeconds);BS_PEAK_NUM(maxGapSeconds);BS_PEAK_NUM(minBlockCoverage);
+  BS_PEAK_NUM(maxWindSD);BS_PEAK_NUM(maxAngleSD);BS_PEAK_NUM(maxPowerSD);BS_PEAK_NUM(settleSeconds);
+  BS_PEAK_NUM(minPowerFraction);BS_PEAK_NUM(maxPowerFraction);BS_PEAK_NUM(matchWindStep);
+  BS_PEAK_NUM(maxWindMismatch);BS_PEAK_NUM(minMatchedCoverage);BS_PEAK_NUM(minPeakGain);
+  BS_PEAK_NUM(minDuration);BS_PEAK_NUM(maxSensitivity);BS_PEAK_NUM(maxIntervalWidth);
+  BS_PEAK_NUM(minBlocks);BS_PEAK_NUM(minAngleBins);BS_PEAK_NUM(minGroups);BS_PEAK_NUM(bootstrap);
+#undef BS_PEAK_NUM
   return c;
 }
 class Settings : public QWidget
@@ -59,7 +75,29 @@ public:
     number("deadband","功率差死区 (kW)",1,0,100000);
     number("minCoverage","最低配对覆盖率 (0–1)",.5,0,1);
     number("mixedFraction","正负方向分歧比例 (0–0.5)",.3,.01,.5);
-    auto* note=new QLabel("共用外部时间范围、运行状态和故障筛选。配对由近零端向远零端排列；零角度只参与残差。\n日期按当前录波显示时区划分。连续样本点数不代表独立证据数量。");note->setWordWrap(true);form->addRow(note);
+    auto* peakTitle=new QLabel("分风速峰值估计（第三视图）");form->addRow(peakTitle);
+    check("peakMachineConfirmed","已确认机组页的额定功率、切入／额定／切出风速适用于当前机组和运行模式",false);
+    number("peak_blockSeconds","稳定时间块 (s)",60,1,3600);
+    number("peak_maxGapSeconds","块内最大相邻采样间隔 (s)",5,.001,600,3);
+    number("peak_minBlockCoverage","时间块最低覆盖比例",.8,.1,1);
+    number("peak_maxWindSD","块内风速 SD 上限 (m/s)",.5,.01,10);
+    number("peak_maxAngleSD","块内角度 SD 上限 (°)",3,.1,60);
+    number("peak_maxPowerSD","块内功率 SD／额定功率上限",.05,.001,1,3);
+    number("peak_settleSeconds","偏航活动后排除时长 (s，需启用偏航筛选)",60,0,1800);
+    number("peak_minPowerFraction","峰值样本功率／额定功率下限",.05,0,1,3);
+    number("peak_maxPowerFraction","峰值样本功率／额定功率上限",.9,.01,1,3);
+    number("peak_matchWindStep","共同风速细分宽度 (m/s)",.1,.01,1,3);
+    number("peak_maxWindMismatch","匹配后最大平均风速差 (m/s)",.1,.001,1,3);
+    number("peak_minMatchedCoverage","各角度箱最低共同风速覆盖率",.5,.1,1);
+    number("peak_minBlocks","每角度箱最低稳定块数",5,2,10000,0);
+    number("peak_minDuration","每角度箱最低有效时长 (s)",600,0,86400,0);
+    number("peak_minAngleBins","最低连续角度箱数",5,5,100,0);
+    number("peak_minGroups","最低日期组数",3,3,100,0);
+    number("peak_minPeakGain","最小局部峰高／峰值功率",.002,.0001,.2,4);
+    number("peak_maxSensitivity","分箱／日期敏感性上限 (°)",2,.1,20);
+    number("peak_maxIntervalWidth","日期重采样区间最大宽度 (°)",6,.1,40);
+    number("peak_bootstrap","按日期重采样次数",100,20,500,0);
+    auto* note=new QLabel("共用外部时间范围、运行状态和故障筛选。配对由近零端向远零端排列；零角度只参与残差。\n日期按当前录波显示时区划分。连续样本点数不代表独立证据数量。峰值视图只使用额定以下稳定发电块；未关联偏航／限功率信号时无法完整排除相应工况。建议先用 2° 角度箱；数据少时明确调整箱宽，不自动补点。");note->setWordWrap(true);form->addRow(note);
     for(auto* control:numbers)connect(control,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this]{updatePreview();});
     connect(checks["mirror"],&QCheckBox::toggled,this,[this]{updatePreview();});updatePreview();
   }
@@ -95,3 +133,4 @@ inline QStringList pairRange(const Config& c,int i)
           range(negative.second-(i+1)*c.pairStep,negative.second-i*c.pairStep)};
 }
 }
+

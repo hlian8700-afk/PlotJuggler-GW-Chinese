@@ -1,5 +1,6 @@
 #pragma once
 #include "bladescope_fit_math.h"
+#include "bladescope_yaw_peak.h"
 #include <tuple>
 #include <functional>
 
@@ -8,6 +9,7 @@ namespace BladeYaw
 using namespace BladeFit;
 struct Config
 {
+  BladeYawPeak::Config peak;
   double windLow=6,windHigh=9,windStep=1,angleLow=-20,angleHigh=20,angleStep=1;
   double baselineLow=-2,baselineHigh=2,minBaselinePower=100;
   double positiveLow=4,positiveHigh=8,negativeLow=-8,negativeHigh=-4,pairStep=1;
@@ -26,7 +28,7 @@ inline const char* reasonName(int i)
 struct Sample
 {
   double time,wind,angle,power,baseline=missing(),residual=missing(),percent=missing();
-  long long day;int windBin;SampleId id;
+  long long day;int windBin;SampleId id;bool peakSettled=true;
 };
 struct Stats
 {
@@ -50,7 +52,7 @@ struct ResidualBin
 };
 struct Result
 {
-  Config config;Params filters;
+  Config config;Params filters;BladeYawPeak::Result peak;
   size_t input=0,accepted=0,missingBaseline=0,sparseBaseline=0,excludedPercent=0;
   size_t zeroAngle=0,outsidePairs=0,pairCandidates=0,unmatched=0;
   std::array<size_t,RejectionCount> rejected{};
@@ -88,6 +90,7 @@ inline std::pair<double,double> negativeRange(const Config& c)
 {return c.mirror?std::make_pair(-c.positiveHigh,-c.positiveLow):std::make_pair(c.negativeLow,c.negativeHigh);}
 inline void validate(const Config& c,const Params& p)
 {
+  BladeYawPeak::validate(c.peak);
   binCount(c.windLow,c.windHigh,c.windStep);binCount(c.angleLow,c.angleHigh,c.angleStep);
   binCount(c.positiveLow,c.positiveHigh,c.pairStep,true);
   auto negative=negativeRange(c);binCount(negative.first,negative.second,c.pairStep,true);
@@ -162,7 +165,7 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
   for(int role:{int(FaultFlag),int(CurtailFlag),int(TransitionFlag)})
     if(channels[role].empty())r.unavailable.push_back(std::string(role==FaultFlag?"故障":role==CurtailFlag?"限功率":"启停")+"标志未关联");
   if(!c.rejectYaw)r.unavailable.push_back("未启用偏航活动筛选");
-  std::array<size_t,NRoles> cursors{};
+  std::array<size_t,NRoles> cursors{};double lastYaw=missing();
   for(size_t i=0;i<channels[Wind].size();++i){
     if(i%4096==0)canceled(stop);
     ++r.input;
@@ -188,9 +191,10 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
       if(read(role)!=0){++r.rejected[role==FaultFlag?Fault:role==CurtailFlag?Curtailment:Transition];flagged=true;break;}
     }
     if(flagged)continue;
-    if(c.rejectYaw&&read(YawActiveFlag)!=0){++r.rejected[YawActive];continue;}
+    if(c.rejectYaw&&read(YawActiveFlag)!=0){lastYaw=t;++r.rejected[YawActive];continue;}
     if(wind<c.windLow||wind>c.windHigh||angle<c.angleLow||angle>c.angleHigh){++r.rejected[Window];continue;}
     Sample s{t,wind,angle,power,missing(),missing(),missing(),day(t),index(wind,c.windLow,c.windHigh,c.windStep),{Wind,i}};
+    s.peakSettled=!c.rejectYaw||!std::isfinite(lastYaw)||t-lastYaw>=c.peak.settleSeconds;
     r.samples.push_back(s);r.days.insert(s.day);++r.accepted;
     if(!std::isfinite(r.first))r.first=t;
     r.last=t;
@@ -247,6 +251,8 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
     }
     std::set<size_t> keep{begin,end-1,low,high};r.display.insert(r.display.end(),keep.begin(),keep.end());
   }
+  r.peak=BladeYawPeak::analyze(r.samples,p,c.peak,c.windLow,c.windHigh,c.windStep,c.angleLow,c.angleHigh,c.angleStep,stop);
   return r;
 }
 }
+
