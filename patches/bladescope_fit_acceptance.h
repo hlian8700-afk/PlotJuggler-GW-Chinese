@@ -5,6 +5,7 @@
 #include "bladescope_sqlite_recording.h"
 #include "bladescope_txt_recording.h"
 #include "bladescope_time_display.h"
+#include "bladescope_source_adapter.h"
 #include <QScreen>
 #include "qwt_scale_div.h"
 #include "qwt_text.h"
@@ -161,6 +162,16 @@ inline void verifyM01(QWidget* window, PJ::PlotDataMapRef& data, QToolButton* en
     auto bufferData=BladeTxtRecording::read(bufferPath,0,{},txtCanceled,nullptr,&bufferTiming);
     const auto bufferSignal=bufferData.data.numeric.find("signal168");
     if(!bufferData.error.isEmpty()||bufferData.rows!=6000||bufferData.gapIntervals!=1||bufferData.data.numeric.size()!=168||bufferSignal==bufferData.data.numeric.end()||bufferSignal->second.size()!=6000||std::abs(bufferSignal->second.at(0).x-999970)>1e-6||std::abs(bufferSignal->second.at(5999).x-1000030)>1e-6||bufferSignal->second.at(0).y!=168){fail("buffersave full import, signal alignment or preserved gap");return;}
+
+
+    if(!window->findChild<QAction*>("bladeSourcePropertiesAction")||!window->findChild<QLabel*>("bladeSourceModeLabel")){fail("source properties entry missing");return;}
+    const auto sourceFixture=QDir(output).filePath("acceptance-dual-source.csv");QFile sourceFile(sourceFixture);
+    const QByteArray sourceBytes=QString::fromUtf8("PlcTime,speed,power,\nTime,转速,功率,\n2025-02-08 00:00:00.000,1,2,\n2025-02-08 00:00:00.010,-,3,\n2025-02-08 00:00:00.020,4,5,\n").toUtf8();
+    if(!sourceFile.open(QIODevice::WriteOnly)||sourceFile.write(sourceBytes)!=sourceBytes.size()){fail("write source fixture");return;}sourceFile.close();
+    auto sourceProbe=BladeSource::probe(sourceFixture);BladeSource::Options sourceOptions;sourceOptions.confirmed=true;sourceOptions.utcOffset=28800;
+    auto sourceResult=BladeSource::read(sourceProbe,sourceOptions);BladeSourceUI::allocateIds(sourceResult,{});
+    BladeSourceUI::registerResult(sourceResult);auto sourceNative=BladeSourceUI::numericData(sourceResult);
+    if(sourceProbe.vendor!=QStringLiteral("远景")||sourceResult.rows!=3||sourceNative.numeric.size()!=2||sourceNative.numeric.at("speed").size()!=2||qApp->property("bladeScopeSourceBreaks").toMap().value("speed").toList().size()!=1||BladeSourceLabels::display("speed",0)!=QStringLiteral("转速")){fail("source dual headers, native gap or labels");return;}
 
     const double sampleTime = rotor->second.at(0).x;
     using namespace BladeTimeDisplay;

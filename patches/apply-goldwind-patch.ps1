@@ -1836,10 +1836,10 @@ Update-BladeThemeSource "plotjuggler_app/mainwindow.cpp" @(
 )
 
 Update-BladeThemeSource "plotjuggler_app/main.cpp" @(
-  @{ Old = '  app.setApplicationVersion(VERSION_STRING);'; New = '  app.setApplicationVersion(QStringLiteral("3.17.0.26"));' + "`n" + '  app.setApplicationDisplayName(QStringLiteral("BladeScope"));' }
+  @{ Old = '  app.setApplicationVersion(VERSION_STRING);'; New = '  app.setApplicationVersion(QStringLiteral("3.17.0.27"));' + "`n" + '  app.setApplicationDisplayName(QStringLiteral("BladeScope"));' }
 )
 Update-BladeThemeSource "plotjuggler_app/mainwindow.cpp" @(
-  @{ Old = '      setWindowTitle(title);'; New = '      setWindowTitle(_skin_path == QStringLiteral("://resources/skin") ? QStringLiteral("BladeScope 3.17.0.26") : title);' }
+  @{ Old = '      setWindowTitle(title);'; New = '      setWindowTitle(_skin_path == QStringLiteral("://resources/skin") ? QStringLiteral("BladeScope 3.17.0.27") : title);' }
 )
 
 # Replace the FFT layout while retaining the upstream controls and signals.
@@ -2724,5 +2724,164 @@ Update-BladeThemeSource "plotjuggler_app/plotwidget.cpp" @(
     return true;
   }
   if (PlotWidgetBase::eventFilter(obj, event))
+'@ }
+)
+
+
+# Unified vendor-aware source entry. All existing rendering and analysis patches stay in place.
+foreach ($sourceHeader in @("bladescope_source_core.h", "bladescope_source_labels.h", "bladescope_source_ui.h", "bladescope_source_adapter.h", "bladescope_source_plot.h")) {
+  Copy-Item (Join-Path $PSScriptRoot $sourceHeader) (Join-Path "plotjuggler_app" $sourceHeader) -Force
+}
+Copy-Item (Join-Path $PSScriptRoot "bladescope_source_plot.h") "plotjuggler_base/include/PlotJuggler/bladescope_source_plot.h" -Force
+Update-BladeThemeSource "plotjuggler_app/mainwindow.cpp" @(
+  @{ Old = '#include "mainwindow.h"'; New = '#include "mainwindow.h"' + "`n" + '#include "bladescope_source_adapter.h"' }
+  @{ Old = '  bladeSettingsMenu->addAction(ui->actionPreferences);'; New = @'
+  bladeSettingsMenu->addAction(ui->actionPreferences);
+  auto* sourceProperties = bladeSettingsMenu->addAction(QStringLiteral("属性..."));
+  sourceProperties->setObjectName("bladeSourcePropertiesAction");
+  auto* sourceModeLabel = new QLabel(this);
+  sourceModeLabel->setObjectName("bladeSourceModeLabel");
+  statusBar()->addPermanentWidget(sourceModeLabel);
+  auto refreshSourceMode = [sourceModeLabel] { sourceModeLabel->setText(QStringLiteral("数据源：") + BladeSource::settings().vendor); };
+  refreshSourceMode();
+  connect(sourceProperties, &QAction::triggered, this, [this, refreshSourceMode] {
+    BladeSourceUI::properties(this); refreshSourceMode();
+  });
+'@ }
+  @{ Old = @'
+  QStringList ordinaryFiles;
+  for (const auto& path : fileNames)
+    if (!BladeSqliteRecording::isRecordingExtension(path) && !BladeTxtRecording::isRecordingExtension(path))
+      ordinaryFiles << path;
+'@; New = @'
+  // Known DATA/TXT/CSV formats now share loadDataFromFile, history and project restoration.
+  QStringList ordinaryFiles = fileNames;
+'@ }
+  @{ Old = '  const QString extension = QFileInfo(info.filename).suffix().toLower();'; New = @'
+  const QString extension = QFileInfo(info.filename).suffix().toLower();
+  if (QStringList{"csv","txt","data","db","sqlite","sqlite3"}.contains(extension)) {
+    try {
+      const auto detected = BladeSource::probe(info.filename);
+      if (detected.known) {
+        QJsonObject supplied;
+        const auto savedElement = info.plugin_config.firstChildElement("bladescope_source");
+        if (!savedElement.isNull()) supplied = QJsonDocument::fromJson(savedElement.text().toUtf8()).object();
+        auto result = BladeSourceUI::open(this, info.filename, !supplied.isEmpty(), supplied);
+        if (!result) return {};
+        BladeSourceUI::allocateIds(*result,_mapped_plot_data.getAllNames(),info.prefix);
+        auto mapped = BladeSourceUI::numericData(*result, info.prefix);
+        auto added = mapped.getAllNames();
+        BladeSourceUI::registerResult(*result, info.prefix);
+        importPlotDataMap(mapped, !merge_files);
+        _curvelist_widget->refreshColumns();
+        _curvelist_widget->updateFilter();
+        FileLoadInfo saved = info;
+        saved.plugin_config.clear();
+        auto element = saved.plugin_config.createElement("bladescope_source");
+        const auto profile = BladeSourceUI::registry().value(result->source.path).toObject();
+        element.appendChild(saved.plugin_config.createTextNode(QString::fromUtf8(QJsonDocument(profile).toJson(QJsonDocument::Compact))));
+        saved.plugin_config.appendChild(element);
+        _loaded_datafiles_previous.push_back(saved);
+        bool replaced=false;
+        for(auto& old:_loaded_datafiles_history)if(old.filename==saved.filename&&old.prefix==saved.prefix){old=saved;replaced=true;break;}
+        if(!replaced)_loaded_datafiles_history.push_back(saved);
+        BladeSourceUI::showResult(this,result,[this](const BladeSource::Event& event){
+          forEachWidget([&](PlotWidget* plot){
+            for(auto* item:plot->qwtPlot()->itemList(QwtPlotItem::Rtti_PlotMarker))if(item->title().text()=="BladeSourceEventFocus"){item->detach();delete item;}
+            auto* marker=new QwtPlotMarker;marker->setTitle("BladeSourceEventFocus");marker->setLineStyle(QwtPlotMarker::VLine);marker->setLinePen(QPen(Qt::darkRed,1,Qt::DashLine));marker->setXValue(event.time);marker->setLabel(QwtText(event.name+" "+event.state));marker->attach(plot->qwtPlot());
+            auto bounds=plot->currentBoundingRect();bounds.setLeft(event.time-900);bounds.setRight(event.time+900);plot->setZoomRectangle(bounds,false);plot->replot();
+          });
+        });
+        updateDataAndReplot(true);linkedZoomOut();updatedDisplayTime();
+        qApp->setProperty("bladeSourceEventOnlyLoaded", added.empty() && result->rows>0);
+        return added;
+      }
+    } catch(const std::exception& ex) { QMessageBox::warning(this,QStringLiteral("数据源导入失败"),QString::fromUtf8(ex.what()));return {}; }
+  }
+'@ }
+  @{ Old = '    auto added_names = loadDataFromFile(info, merge_data);'; New = @'
+    qApp->setProperty("bladeSourceEventOnlyLoaded",false);
+    auto added_names = loadDataFromFile(info, merge_data);
+    if (added_names.empty() && qApp->property("bladeSourceEventOnlyLoaded").toBool()) loaded_filenames.push_back(filenames[i]);
+'@ }
+  @{ Old = '  QDomElement root = doc.createElement("root");'; New = '  QDomElement root = doc.createElement("root");' + "`n" + '  BladeSourceUI::saveProject(doc, root);' }
+  @{ Old = '  loadPluginState(root);'; New = '  BladeSourceUI::loadProject(root);' + "`n" + '  if(auto* label=findChild<QLabel*>("bladeSourceModeLabel"))label->setText(QStringLiteral("数据源：")+BladeSource::settings().vendor);' + "`n" + '  loadPluginState(root);' }
+  @{ Old = '  _mapped_plot_data.clear();'; New = @'
+  _mapped_plot_data.clear();
+  BladeSourceUI::setRegistry({});
+  qApp->setProperty("bladeScopeSourceLabels",QVariantMap{});
+  qApp->setProperty("bladeScopeSourceBreaks",QVariantMap{});
+  qApp->setProperty("bladeScopeRecordingAliases",QVariantMap{});
+  if(auto* dock=findChild<QDockWidget*>("bladeSourceResultDock")) delete dock;
+'@ }
+  @{ Old = @'
+    connect(action, &QAction::triggered, toolbox_ptr, &ToolboxPlugin::onShowWidget);
+
+    connect(action, &QAction::triggered, this,
+            [this, new_index]() { ui->widgetStack->setCurrentIndex(new_index); });
+'@; New = @'
+    connect(action, &QAction::triggered, this, [this,toolbox_ptr,new_index,toolbox_name]{
+      if(toolbox_name.contains("FFT",Qt::CaseInsensitive)) {
+        for(const auto& item:_mapped_plot_data.numeric) {
+          const auto meta=BladeSourceLabels::info(QString::fromStdString(item.first));
+          if(meta.value("format")=="goldwind-ofile"||meta.value("kind")=="statistic"||meta.value("kind")=="counter"||meta.value("kind")=="snapshot"||meta.value("mixed").toBool()||meta.value("missing").toULongLong()>0||meta.value("duplicates").toULongLong()>0) {
+            QMessageBox::warning(this,QStringLiteral("采样条件不满足"),QStringLiteral("当前数据包含统计记录、事件快照、混合采样或缺测。统计/事件数据不能冒充高速录波；连续录波请先整理为有效等间隔区间或执行显式重采样，再单独加载分析。"));return;
+          }
+        }
+      }
+      const_cast<ToolboxPlugin*>(toolbox_ptr)->onShowWidget();ui->widgetStack->setCurrentIndex(new_index);
+    });
+'@ }
+)
+
+Update-BladeThemeSource "plotjuggler_app/curvelist_panel.cpp" @(
+ @{ Old = '#include "curvelist_panel.h"'; New = '#include "curvelist_panel.h"' + "`n" + '#include "bladescope_source_labels.h"' }
+ @{ Old = '  auto* goldwindMode = new QComboBox(this);'; New = '  auto* goldwindMode = new QComboBox(this);' + "`n" + '  goldwindMode->setObjectName("bladeSourceLabelMode");' }
+ @{ Old = '  return goldwindChineseNames().value(raw_name);'; New = @'
+  const auto row=BladeSourceLabels::info(raw_name);
+  if(!row.isEmpty()) {
+    const auto chinese=row.value("cn").toString();
+    if(!chinese.isEmpty())return BladeSourceLabels::chinese(raw_name);
+    if(row.value("vendor").toString()==QStringLiteral("金风"))return goldwindChineseNames().value(row.value("raw").toString());
+    return {};
+  }
+  return goldwindChineseNames().value(raw_name);
+'@ }
+ @{ Old = '_tree_view->addItem(category.isEmpty() ? group_name : category, getTreeName(plot_id), plot_id);'; New = '_tree_view->addItem(category.isEmpty() ? group_name : category, BladeSourceLabels::raw(plot_id), plot_id);' }
+ @{ Old = 'chinese_name + " (" + plot_id + ")"'; New = 'chinese_name + " (" + BladeSourceLabels::raw(plot_id) + ")"' }
+)
+Update-BladeThemeSource "plotjuggler_app/plotwidget.cpp" @(
+ @{ Old = '#include "plotwidget.h"'; New = '#include "plotwidget.h"' + "`n" + '#include "bladescope_source_labels.h"' }
+ @{ Old = @'
+      const QString title = (mode == 1 || chinese.isEmpty()) ? raw :
+                            (mode == 2 ? chinese + " (" + raw + ")" : chinese);
+'@; New = '      const QString title = BladeSourceLabels::display(raw,mode);' }
+)
+Update-BladeThemeSource "plotjuggler_base/src/plotwidget_base.cpp" @(
+ @{ Old = '#include "PlotJuggler/plotwidget_base.h"'; New = '#include "PlotJuggler/plotwidget_base.h"' + "`n" + '#include "PlotJuggler/bladescope_source_plot.h"' }
+ @{ Old = '  auto curve = new QwtPlotCurve(qname);'; New = '  auto curve = new BladeSourcePlot::Curve(qname);' }
+)
+
+# Preserve selection and checks while changing label presentation.
+$sourceListPath = "plotjuggler_app/curvelist_panel.cpp"
+$sourceList = (Get-Content -Raw -Encoding UTF8 $sourceListPath).Replace("`r`n", "`n")
+$sourceList = $sourceList.Replace('    const auto existing = _tree_view_items;', @'
+    const auto existing = _tree_view_items;
+    const auto sourceSelectedBefore = _tree_view->getSelectedNames();
+    QSet<QString> sourceCheckedBefore;
+    _tree_view->treeVisitor([&](QTreeWidgetItem* item){if(isCurveTreeItem(item)&&item->checkState(0)==Qt::Checked)sourceCheckedBefore.insert(item->data(0,CustomRoles::Name).toString());});
+'@.TrimEnd())
+$sourceList = $sourceList.Replace("    _tree_view->setUpdatesEnabled(true);`n    refreshColumns();", @'
+    _tree_view->treeVisitor([&](QTreeWidgetItem* item){if(!isCurveTreeItem(item))return;const auto id=item->data(0,CustomRoles::Name).toString();item->setSelected(std::find(sourceSelectedBefore.begin(),sourceSelectedBefore.end(),id.toStdString())!=sourceSelectedBefore.end());if(sourceCheckedBefore.contains(id))item->setCheckState(0,Qt::Checked);});
+    _tree_view->setUpdatesEnabled(true);
+    refreshColumns();
+'@.TrimEnd())
+$sourceList = $sourceList.Replace("void CurveListPanel::refreshColumns()`n{", "void CurveListPanel::refreshColumns()`n{`n  goldwindReloadSearchAliases();")
+Set-Content -Path $sourceListPath -Value $sourceList -Encoding UTF8BOM
+
+Update-BladeThemeSource "plotjuggler_app/curvelist_panel.cpp" @(
+ @{ Old = '  const QString category = goldwindGroupBySystem() ? goldwindSystemGroup(plot_id) : QString();'; New = @'
+  const auto sourceInfo=BladeSourceLabels::info(plot_id);
+  const QString category = sourceInfo.isEmpty() ? (goldwindGroupBySystem() ? goldwindSystemGroup(plot_id) : QString()) : sourceInfo.value("vendor").toString()+" / "+QFileInfo(sourceInfo.value("source").toString()).fileName()+" / "+sourceInfo.value("kind").toString();
 '@ }
 )
