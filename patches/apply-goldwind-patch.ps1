@@ -2785,12 +2785,14 @@ Update-BladeThemeSource "plotjuggler_app/mainwindow.cpp" @(
         bool replaced=false;
         for(auto& old:_loaded_datafiles_history)if(old.filename==saved.filename&&old.prefix==saved.prefix){old=saved;replaced=true;break;}
         if(!replaced)_loaded_datafiles_history.push_back(saved);
-        BladeSourceUI::showResult(this,result,[this](const BladeSource::Event& event){
-          forEachWidget([&](PlotWidget* plot){
+        BladeSourceUI::showResult(this,result,[this,result](const BladeSource::Event& event){
+          bool focused=false;forEachWidget([&](PlotWidget* plot){
+            bool sameSource=false;for(const auto& curve:plot->curveList())sameSource|=BladeSourceLabels::info(QString::fromStdString(curve.src_name)).value("source").toString()==result->source.path;if(!sameSource)return;focused=true;
+            const double eventX=event.time-plot->timeOffset();
             for(auto* item:plot->qwtPlot()->itemList(QwtPlotItem::Rtti_PlotMarker))if(item->title().text()=="BladeSourceEventFocus"){item->detach();delete item;}
-            auto* marker=new QwtPlotMarker;marker->setTitle("BladeSourceEventFocus");marker->setLineStyle(QwtPlotMarker::VLine);marker->setLinePen(QPen(Qt::darkRed,1,Qt::DashLine));marker->setXValue(event.time);marker->setLabel(QwtText(event.name+" "+event.state));marker->attach(plot->qwtPlot());
-            auto bounds=plot->currentBoundingRect();bounds.setLeft(event.time-900);bounds.setRight(event.time+900);plot->setZoomRectangle(bounds,false);plot->replot();
-          });
+            auto* marker=new QwtPlotMarker;marker->setTitle("BladeSourceEventFocus");marker->setLineStyle(QwtPlotMarker::VLine);marker->setLinePen(QPen(Qt::darkRed,1,Qt::DashLine));marker->setXValue(eventX);marker->setLabel(QwtText(event.name+" "+event.state));marker->attach(plot->qwtPlot());
+            auto bounds=plot->currentBoundingRect();bounds.setLeft(eventX-900);bounds.setRight(eventX+900);plot->setZoomRectangle(bounds,false);plot->replot();
+          });if(!focused)QMessageBox::information(this,QStringLiteral("事件定位"),QStringLiteral("当前没有绘制该文件的数值测点。请先选择该文件的统计主值或事件快照作图；未将事件关联到其他机组/文件的曲线上。"));
         });
         updateDataAndReplot(true);linkedZoomOut();updatedDisplayTime();
         qApp->setProperty("bladeSourceEventOnlyLoaded", added.empty() && result->rows>0);
@@ -2851,7 +2853,7 @@ Update-BladeThemeSource "plotjuggler_app/curvelist_panel.cpp" @(
  @{ Old = 'chinese_name + " (" + plot_id + ")"'; New = 'chinese_name + " (" + BladeSourceLabels::raw(plot_id) + ")"' }
 )
 Update-BladeThemeSource "plotjuggler_app/plotwidget.cpp" @(
- @{ Old = '#include "plotwidget.h"'; New = '#include "plotwidget.h"' + "`n" + '#include "bladescope_source_labels.h"' }
+ @{ Old = '#include "plotwidget.h"'; New = '#include "plotwidget.h"' + "`n" + '#include "bladescope_source_labels.h"' + "`n" + '#include <PlotJuggler/bladescope_source_plot.h>' }
  @{ Old = @'
       const QString title = (mode == 1 || chinese.isEmpty()) ? raw :
                             (mode == 2 ? chinese + " (" + raw + ")" : chinese);
@@ -2883,5 +2885,12 @@ Update-BladeThemeSource "plotjuggler_app/curvelist_panel.cpp" @(
  @{ Old = '  const QString category = goldwindGroupBySystem() ? goldwindSystemGroup(plot_id) : QString();'; New = @'
   const auto sourceInfo=BladeSourceLabels::info(plot_id);
   const QString category = sourceInfo.isEmpty() ? (goldwindGroupBySystem() ? goldwindSystemGroup(plot_id) : QString()) : sourceInfo.value("vendor").toString()+" / "+QFileInfo(sourceInfo.value("source").toString()).fileName()+" / "+sourceInfo.value("kind").toString();
+'@ }
+)
+
+Update-BladeThemeSource "plotjuggler_app/plotwidget.cpp" @(
+ @{ Old = '    info = PlotWidgetBase::addCurve(name, it1->second, color);'; New = @'
+    info = PlotWidgetBase::addCurve(name, it1->second, color);
+    if(info)if(auto* sourceCurve=dynamic_cast<BladeSourcePlot::Curve*>(info->curve))sourceCurve->setOffsetGetter([this]{return timeOffset();});
 '@ }
 )

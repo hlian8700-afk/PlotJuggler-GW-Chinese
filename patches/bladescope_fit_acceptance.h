@@ -6,6 +6,7 @@
 #include "bladescope_txt_recording.h"
 #include "bladescope_time_display.h"
 #include "bladescope_source_adapter.h"
+#include <PlotJuggler/bladescope_source_plot.h>
 #include <QScreen>
 #include "qwt_scale_div.h"
 #include "qwt_text.h"
@@ -173,6 +174,10 @@ inline void verifyM01(QWidget* window, PJ::PlotDataMapRef& data, QToolButton* en
     BladeSourceUI::registerResult(sourceResult);auto sourceNative=BladeSourceUI::numericData(sourceResult);
     if(sourceProbe.vendor!=QStringLiteral("远景")||sourceResult.rows!=3||sourceNative.numeric.size()!=2||sourceNative.numeric.at("speed").size()!=2||qApp->property("bladeScopeSourceBreaks").toMap().value("speed").toList().size()!=1||BladeSourceLabels::display("speed",0)!=QStringLiteral("转速")){fail("source dual headers, native gap or labels");return;}
 
+    {
+      const QString key="acceptance-relative-gap";auto labels=qApp->property("bladeScopeSourceLabels").toMap();labels[key]=QVariantMap{{"kind","recording"}};qApp->setProperty("bladeScopeSourceLabels",labels);auto gaps=qApp->property("bladeScopeSourceBreaks").toMap();gaps[key]=QVariantList{1002.};qApp->setProperty("bladeScopeSourceBreaks",gaps);
+      BladeSourcePlot::Curve curve(key);curve.setSamples(QVector<QPointF>{{500.,0.},{502.,1.}});curve.setPen(QPen(Qt::red,2));curve.setStyle(QwtPlotCurve::Lines);curve.setOffsetGetter([]{return 500.;});QImage image(200,200,QImage::Format_ARGB32);image.fill(Qt::white);QwtScaleMap x,y;x.setScaleInterval(500,502);x.setPaintInterval(10,190);y.setScaleInterval(0,1);y.setPaintInterval(190,10);QPainter painter(&image);curve.drawSeries(&painter,x,y,QRectF(0,0,200,200),0,1);painter.end();if(image.pixelColor(100,100)!=QColor(Qt::white)){fail("relative time gap incorrectly connected");return;}
+    }
     const double sampleTime = rotor->second.at(0).x;
     using namespace BladeTimeDisplay;
     if (format(sampleTime, true, true, true, decimals(Milliseconds, 1.0)) != "2025-07-14 15:32:28.309" ||
