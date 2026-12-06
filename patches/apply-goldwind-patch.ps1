@@ -2921,3 +2921,12 @@ void CurveListPanel::refreshColumns()
   goldwindReloadSearchAliases();
 '@ }
 )
+
+# The shared Qt analysis headers can exceed COFF's 65,279 section limit in mainwindow.cpp.
+# Keep the option scoped to the Windows application target; numerical tests are unchanged.
+Add-Content -LiteralPath "plotjuggler_app/CMakeLists.txt" -Encoding UTF8 -Value @'
+
+if(MSVC)
+  target_compile_options(plotjuggler PRIVATE /bigobj)
+endif()
+'@
