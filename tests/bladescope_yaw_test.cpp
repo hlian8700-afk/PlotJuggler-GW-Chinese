@@ -44,6 +44,14 @@ int main()
   Channels invalid=fixture(0);invalid[Wind][0].y=missing();invalid[Power][1].x+=.25;
   auto rejected=BladeYaw::analyze(invalid,p,c,{},day);
   assert(rejected.rejected[BladeYaw::Nonfinite]==1&&rejected.rejected[BladeYaw::Alignment]==1);
+  auto derived=fixture(0);derived[Direction]=derived[Yaw];derived[NacelleHeading]=derived[Yaw];
+  for(auto& pt:derived[NacelleHeading])pt.y=359;
+  for(auto& pt:derived[Direction])pt.y=BladeYaw::normalize(359+pt.y);
+  derived[Yaw].clear();
+  auto derivedResult=BladeYaw::analyze(derived,p,c,{},day);
+  assert(derivedResult.derivedAngle&&derivedResult.accepted==fixture(0)[Wind].size());
+  auto clipped=fixture(0);clipped[PowerLimitKW]=clipped[Power];Params limited=p;limited.rated=6000;limited.rejectFlags=true;
+  auto blocked=BladeYaw::analyze(clipped,limited,c,{},day);assert(blocked.accepted==0&&blocked.setpointLimited>0);
   c.baselineMode=1;p.reference={{6,500},{9,2000}};
   auto standard=BladeYaw::analyze(fixture(0),p,c,{},day);assert(standard.missingBaseline==0);
   std::atomic_bool stop{true};bool canceled=false;
@@ -51,3 +59,4 @@ int main()
   c.pairStep=1.5;bool bad=false;try{BladeYaw::validate(c,p);}catch(const std::runtime_error&){bad=true;}assert(bad);
   std::cout<<"M56 residual, mirrored/custom boundaries, weighted matching, missing data and cancellation passed\n";
 }
+

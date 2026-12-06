@@ -9,12 +9,14 @@ struct Config { double settleSeconds=60; }; // Legacy settling remains available
 struct AngleBin {
   int index=0;double angle=0,power=0,wind=0,sd=0;
   size_t samples=0,blocks=0; double matched=missing(), relative=missing(), matchedWind=missing(), noise=0; // Original records and occupied equal-time buckets.
+  size_t flagged=0;
 };
 struct Band {
   int index=0;double low=0,high=0,peak=missing(),peakPower=missing(),windMismatch=missing();
   size_t samples=0,blocks=0,groups=0;bool valid=false;std::string reason;
   std::vector<AngleBin> bins;Points fitted;
   double baseline=missing(),rSquared=missing(),timeCheck=missing(),cosinePeak=missing();
+  double shiftedPeak=missing(), coveredSeconds=0; size_t segments=0;
   bool repeated=false;
 };
 struct Result {
@@ -35,6 +37,9 @@ inline void fit(Band& band,const Params& p,double step) {
     band.reason="功率接近额定平台，峰位不可分辨";return;}
   if(eligible.size()<5){band.reason="共同风速覆盖或有效角度箱不足";return;}
   const auto top=std::max_element(eligible.begin(),eligible.end(),[](const auto* a,const auto* b){return a->matched<b->matched;});
+  const double bottom=(*std::min_element(eligible.begin(),eligible.end(),[](auto a,auto b){return a->matched<b->matched;}))->matched;
+  if((*top)->matched-bottom<=std::max(1.,.001*std::abs((*top)->matched))){
+    band.reason="功率平台，峰位不可分辨；原因待核实";return;}
   const auto center=size_t(top-eligible.begin());
   if(center<2||center+2>=eligible.size()){band.reason="仅展示分箱趋势：最高功率位于观测边界";return;}
   Points local;double minWind=std::numeric_limits<double>::infinity(),maxWind=-minWind;
@@ -121,25 +126,45 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
   using CellKey=std::pair<int,int>;
   std::map<CellKey,std::array<WindCells,3>> detailed;
   std::map<int,WindCells> reference;
-  const double middle=samples.empty()?0:samples.front().time+(samples.back().time-samples.front().time)*.5;
+  // Quality flags only: preserve all measured values and the original means.
+  std::map<std::tuple<int,int,int>,std::vector<double>> quality;
+  std::map<CellKey,WindCells> shifted;
+  std::map<CellKey,Bin> shiftedAngles;
+  std::map<int,std::set<size_t>> segmentIds;
+  std::map<int,double> duration;
+  size_t segment=0,previousId=0;
+  long long previousDay=0;
+  double bucketDuration=0;
   Acc bucket;long long key=0;bool occupied=false;double previous=missing();
   auto flush=[&]{if(!bucket.records)return;
     const double angle=std::atan2(bucket.sn,bucket.cs)*180/pi;
     const int w=idx(bucket.wind.y,windLow,windHigh,windStep),a=idx(angle,angleLow,angleHigh,angleStep);
     if(w>=0&&a>=0){auto& target=bins[{w,a}];target.wind.add(0,bucket.wind.y);target.power.add(angle,bucket.power.y);
       const int fine=int(std::floor((bucket.wind.y-windLow)/.1+1e-10));
+      quality[{w,a,fine}].push_back(bucket.power.y);
       auto& strata=detailed[{w,a}];
       strata[0][fine].add(bucket.wind.y,bucket.power.y);
-      strata[key*r.quantum<middle?1:2][fine].add(bucket.wind.y,bucket.power.y);
+      strata[1+segment%2][fine].add(bucket.wind.y,bucket.power.y);
+      const CellKey offset{w,idx(angle,angleLow-angleStep*.5,angleHigh,angleStep)};
+      shifted[offset][fine].add(bucket.wind.y,bucket.power.y);
+      shiftedAngles[offset].add(angle,bucket.power.y);
+      segmentIds[w].insert(segment);duration[w]+=bucketDuration;
       if(angle>=zeroLow&&angle<=zeroHigh)reference[w][fine].add(bucket.wind.y,bucket.power.y);
       target.records+=bucket.records;target.days.insert(bucket.days.begin(),bucket.days.end());++r.timeBuckets;}
-    bucket=Acc{};};
+    bucket=Acc{};bucketDuration=0;};
   for(size_t i=0;i<samples.size();++i){if(i%4096==0)check(stop);const auto& s=samples[i];
     if(!std::isfinite(s.time)||!std::isfinite(s.wind)||!std::isfinite(s.power)||!std::isfinite(s.angle)||s.wind<r.low||s.wind>r.high){++r.outside;continue;}
     if(std::isfinite(previous)&&s.time<=previous){++r.duplicateTimes;continue;}
-    if(std::isfinite(previous)&&std::isfinite(r.cadence)&&s.time-previous>3*r.cadence)++r.gaps;
-    previous=s.time;const auto next=static_cast<long long>(std::floor(s.time/r.quantum+1e-7));
-    if(occupied&&next!=key)flush();occupied=true;key=next;
+    if(!s.peakSettled)continue;
+    const double dt=s.time-previous;
+    const bool gap=std::isfinite(dt)&&std::isfinite(r.cadence)&&dt>3*r.cadence;
+    const bool split=std::isfinite(previous)&&(gap||s.day!=previousDay||s.id.second!=previousId+1);
+    if(gap)++r.gaps;
+    const auto next=static_cast<long long>(std::floor(s.time/r.quantum+1e-7));
+    if(occupied&&(next!=key||split))flush();
+    if(split)++segment;
+    if(!split&&std::isfinite(dt))bucketDuration+=dt;
+    occupied=true;key=next;previous=s.time;previousDay=s.day;previousId=s.id.second;
     bucket.wind.add(0,s.wind);bucket.power.add(0,s.power);bucket.sn+=std::sin(s.angle*pi/180);bucket.cs+=std::cos(s.angle*pi/180);
     ++bucket.records;bucket.days.insert(s.day);++r.used;
   }flush();
@@ -149,16 +174,33 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
     band.samples+=value.records;band.blocks+=value.power.n;dates[w].insert(value.days.begin(),value.days.end());
     band.bins.push_back({a,value.power.x,value.power.y,value.wind.y,value.power.sd(),value.records,value.power.n});
   }
+  std::map<CellKey,size_t> flagged;
+  for(auto& row:quality){
+    check(stop);auto& values=row.second;if(values.size()<8)continue;
+    auto mid=values.begin()+values.size()/2;
+    std::nth_element(values.begin(),mid,values.end());const double median=*mid;
+    for(auto& value:values)value=std::abs(value-median);
+    std::nth_element(values.begin(),mid,values.end());const double mad=*mid;
+    if(mad>0)flagged[{std::get<0>(row.first),std::get<1>(row.first)}]+=
+      std::count_if(values.begin(),values.end(),[&](double d){return d>4.5*1.4826*mad;});
+  }
   size_t peaks=0;
   for(auto& entry:bands){check(stop);auto& band=entry.second;band.groups=dates[entry.first].size();const auto& ref=reference[entry.first];
     double sum=0,weight=0;for(const auto& cell:ref)if(cell.second.n>=3){sum+=cell.second.n*cell.second.y;weight+=cell.second.n;}
     if(weight)band.baseline=sum/weight;
     Band halves[2];for(auto& h:halves){h.low=band.low;h.high=band.high;}
     for(auto& bin:band.bins){
+      bin.flagged=flagged[{entry.first,bin.index}];
       const auto& cells=detailed.at({entry.first,bin.index});
       standardize(bin,cells[0],ref,minimumPower);
       for(int i=0;i<2;++i){AngleBin part=bin;part.matched=part.relative=part.matchedWind=missing();
         standardize(part,cells[i+1],ref,minimumPower);halves[i].bins.push_back(part);}
+    }
+    band.coveredSeconds=duration[entry.first];band.segments=segmentIds[entry.first].size();
+    Band offsetBand;
+    for(auto it=shiftedAngles.lower_bound({entry.first,0});it!=shiftedAngles.end()&&it->first.first==entry.first;++it){
+      AngleBin bin;bin.index=it->first.second;bin.angle=it->second.x;bin.power=it->second.y;bin.blocks=it->second.n;
+      standardize(bin,shifted.at(it->first),ref,minimumPower);offsetBand.bins.push_back(bin);
     }
     fit(band,p,angleStep);
     if(band.valid){
@@ -166,8 +208,13 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
       if(halves[0].valid&&halves[1].valid){
         band.timeCheck=std::max({std::abs(halves[0].peak-halves[1].peak),std::abs(band.peak-halves[0].peak),std::abs(band.peak-halves[1].peak)});
         band.repeated=band.timeCheck<=angleStep;
-        band.reason=band.repeated?"前后两个时段峰位一致":"两个时段峰位不一致";
+        band.reason=band.repeated?"不同运行片段峰位一致":"不同运行片段峰位不一致";
       }
+      fit(offsetBand,p,angleStep);
+      if(offsetBand.valid)band.shiftedPeak=offsetBand.peak;
+      if(!offsetBand.valid||std::abs(band.shiftedPeak-band.peak)>angleStep){
+        band.repeated=false;band.reason="半箱平移后峰位未复现";
+      }else if(band.repeated)band.reason="分段复算与半箱平移均通过";
       band.cosinePeak=cosineCheck(band,angleStep);
       if(std::isfinite(band.cosinePeak)&&std::abs(band.cosinePeak-band.peak)>angleStep){
         band.repeated=false;band.reason="局部二次与余弦模型峰位不一致";}

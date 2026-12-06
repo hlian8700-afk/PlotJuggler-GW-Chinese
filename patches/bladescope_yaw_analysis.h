@@ -63,7 +63,8 @@ struct Result
   std::vector<ResidualBin> bins;
   std::set<long long> days;
   std::vector<std::string> unavailable;
-  double first=missing(),last=missing();
+  bool derivedAngle=false; size_t setpointLimited=0;
+  double first=missing(),last=missing(),maxPowerLag=0,maxAngleLag=0;
 };
 inline void canceled(const std::atomic_bool* flag){if(flag&&flag->load())throw std::runtime_error("计算已取消");}
 inline double normalize(double angle)
@@ -161,7 +162,9 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
                                    const Masks& excluded,Day day,const std::atomic_bool* stop=nullptr)
 {
   validate(c,p);canceled(stop);Result r;r.config=c;r.filters=p;
-  for(int role:{int(Wind),int(Power),int(Yaw)})if(channels[role].empty())throw std::runtime_error("M56 需要风速、有功功率和带符号对风角度");
+  r.derivedAngle=channels[Yaw].empty();
+  if(r.derivedAngle&&(channels[Direction].empty()||channels[NacelleHeading].empty()))throw std::runtime_error("请关联带符号对风角，或同基准绝对风向和机舱方位角");
+  for(int role:{int(Wind),int(Power)})if(channels[role].empty())throw std::runtime_error("M56 需要风速、有功功率和带符号对风角度");
   for(const auto& channel:channels)
     for(size_t i=1;i<channel.size();++i)
       if(!std::isfinite(channel[i].x)||channel[i].x<channel[i-1].x)throw std::runtime_error("测点时间须有限且非递减，请重新导入排序");
@@ -170,20 +173,32 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
   for(int role:{int(FaultFlag),int(CurtailFlag),int(TransitionFlag)})
     if(channels[role].empty())r.unavailable.push_back(std::string(role==FaultFlag?"故障":role==CurtailFlag?"限功率":"启停")+"标志未关联");
   if(!c.rejectYaw)r.unavailable.push_back("未启用偏航活动筛选");
+  auto cadence=[](const Points& points){
+    std::vector<double> deltas;
+    for(size_t i=1;i<points.size()&&deltas.size()<4096;++i)
+      if(points[i].x>points[i-1].x)deltas.push_back(points[i].x-points[i-1].x);
+    if(deltas.empty())return missing();
+    auto mid=deltas.begin()+deltas.size()/2;std::nth_element(deltas.begin(),mid,deltas.end());return *mid;
+  };
+  const double powerCadence=cadence(channels[Power]),angleCadence=cadence(channels[r.derivedAngle?Direction:Yaw]),headingCadence=cadence(channels[NacelleHeading]);
   std::array<size_t,NRoles> cursors{};double lastYaw=missing();
   for(size_t i=0;i<channels[Wind].size();++i){
     if(i%4096==0)canceled(stop);
     ++r.input;
     const auto anchor=channels[Wind][i];const double t=anchor.x;
     if(!std::isfinite(t)||t<p.start||t>p.end||excluded.count({Wind,i})||!passesWorkspaceFilters(p,t)){++r.rejected[Time];continue;}
-    auto read=[&](int role){return role==Wind?anchor.y:match(channels[role],cursors[role],t,p.tolerance,role>=Status);};
-    auto aligned=[&](int role){
+    auto read=[&](int role){return role==Wind?anchor.y:match(channels[role],cursors[role],t,p.tolerance,role>=Status&&role<=YawActiveFlag);};
+    auto alignmentLag=[&](int role,double cadence){
       read(role);size_t n=cursors[role];const auto& ch=channels[role];
-      if(n&& (n==ch.size()|| (ch[n].x!=t && t-ch[n-1].x<=ch[n].x-t)))--n;
-      return n<ch.size()&&std::abs(ch[n].x-t)<=p.tolerance;
+      if(t<ch.front().x||t>ch.back().x)return missing();
+      if(n&&n<ch.size()&&ch[n].x!=t&&std::isfinite(cadence)&&ch[n].x-ch[n-1].x>3*cadence)return missing();
+      if(n&&(n==ch.size()||(ch[n].x!=t&&t-ch[n-1].x<=ch[n].x-t)))--n;
+      return std::abs(ch[n].x-t);
     };
-    if(!aligned(Power)||!aligned(Yaw)){++r.rejected[Alignment];continue;}
-    const double wind=anchor.y,power=read(Power),rawAngle=read(Yaw);
+    const double powerLag=alignmentLag(Power,powerCadence),angleLag=alignmentLag(r.derivedAngle?Direction:Yaw,angleCadence);
+    const double headingLag=r.derivedAngle?alignmentLag(NacelleHeading,headingCadence):0;
+    if(!(powerLag<=p.tolerance&&angleLag<=p.tolerance&&headingLag<=p.tolerance)){++r.rejected[Alignment];continue;}
+    const double wind=anchor.y,power=read(Power),rawAngle=r.derivedAngle?read(Direction)-read(NacelleHeading):read(Yaw);
     if(!std::isfinite(wind)||!std::isfinite(power)||!std::isfinite(rawAngle)){++r.rejected[Nonfinite];continue;}
     const double angle=normalize(rawAngle);
     bool physical=wind<0||wind>c.physicalWindHigh||power<c.physicalPowerLow||power>c.physicalPowerHigh;
@@ -196,10 +211,17 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
       if(read(role)!=0){++r.rejected[role==FaultFlag?Fault:role==CurtailFlag?Curtailment:Transition];flagged=true;break;}
     }
     if(flagged)continue;
+    if(p.rejectFlags&&!channels[PowerLimitKW].empty()&&p.rated>0){
+      const double setpoint=read(PowerLimitKW);
+      if(std::isfinite(setpoint)&&setpoint>=0&&setpoint<.95*p.rated&&std::abs(power-setpoint)<=.02*p.rated){
+        ++r.rejected[Curtailment];++r.setpointLimited;continue;
+      }
+    }
     if(c.rejectYaw&&read(YawActiveFlag)!=0){lastYaw=t;++r.rejected[YawActive];continue;}
     if(wind<c.windLow||wind>c.windHigh||angle<c.angleLow||angle>c.angleHigh){++r.rejected[Window];continue;}
     Sample s{t,wind,angle,power,missing(),missing(),missing(),day(t),index(wind,c.windLow,c.windHigh,c.windStep),{Wind,i}};
     s.peakSettled=!c.rejectYaw||!std::isfinite(lastYaw)||t-lastYaw>=c.peak.settleSeconds;
+    r.maxPowerLag=std::max(r.maxPowerLag,powerLag);r.maxAngleLag=std::max({r.maxAngleLag,angleLag,headingLag});
     r.samples.push_back(s);r.days.insert(s.day);++r.accepted;
     if(!std::isfinite(r.first))r.first=t;
     r.last=t;

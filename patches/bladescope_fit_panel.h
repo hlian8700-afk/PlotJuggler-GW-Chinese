@@ -31,7 +31,7 @@ inline const QStringList& kinds()
 inline const QStringList& roles()
 {
   static const QStringList names={"风速 (m/s)","有功功率 (kW)","叶轮转速 (rpm)","发电机转速 (rpm)",
-    "桨距角 (°)","绝对风向 (°)","对风角度 (°)","转矩（单位见下方）","运行状态码","室外温度 (°C)","故障标志","限功率标志","启停过渡标志","偏航活动标志（0 为静止）"};
+    "桨距角 (°)","绝对风向 (°)","对风角度 (°)","转矩（单位见下方）","运行状态码","室外温度 (°C)","故障标志","限功率标志","启停过渡标志","偏航活动标志（0 为静止）","机舱方位角（与绝对风向同基准，°）","有功限值指令（kW，可选）"};
   return names;
 }
 inline QString num(double x){return std::isfinite(x)?QString::number(x,'g',12):QString();}
@@ -156,12 +156,19 @@ inline void profileControls(QVBoxLayout* layout, QDialog* parent, QString id, QS
   });
 }
 
+inline bool absoluteYawBinding(const QString& yaw,const QString& direction,const QVariantMap& meta)
+{
+  const auto raw=meta.value("raw",yaw).toString();
+  return !yaw.isEmpty()&&(yaw==direction||raw.contains("WTUR.Wdir.Ra.F32.abs",Qt::CaseInsensitive)||
+    raw.contains("绝对风向")||meta.value("cn").toString().contains("绝对风向"));
+}
+
 struct Snapshot
 {
   std::shared_ptr<const Channels> channels;
   Params params;
   Masks excluded,marked;
-  QString name;
+  QString name,yawInputError;
   std::map<int,std::shared_ptr<const Result>> cache;
   QJsonObject yawConfig,analysisConfig;
   std::shared_ptr<const BladeYaw::Result> yawResult;
@@ -170,7 +177,7 @@ inline QStringList defaults()
 {
   return {"grWindSpeed;风速实时值;风速","grGridActivePower;有功功率;电网有功功率",
     "grRotorSpeed1;叶轮转速","grGeneratorSpeed;发电机转速","grPitchAngleA;桨距角",
-    "绝对风向;环境风向","对风角度;偏航误差","发电机转矩百分比","机组运行模式","室外温度;环境温度","故障标志","限功率标志","启停过渡标志","偏航活动标志"};
+    "绝对风向;环境风向","对风角度;偏航误差","发电机转矩百分比","机组运行模式","室外温度;环境温度","故障标志","限功率标志","启停过渡标志","偏航活动标志","",""};
 }
 
 class SelectionGuide : public QWidget
@@ -298,7 +305,8 @@ class Panel : public QWidget
     auto* model=qobject_cast<QStandardItemModel*>(kind->model());
     for(int k=0;k<=NKind;++k){
       QStringList missingRoles;
-      const auto needed=k==M56?std::vector<int>{Wind,Power,Yaw}:required(k,p);
+      auto needed=k==M56?std::vector<int>{Wind,Power,Yaw}:required(k,p);
+      if(k==M56&&resolve(Yaw,names,aliases).isEmpty())needed={Wind,Power,Direction,NacelleHeading};
       for(auto role:needed) if(resolve(role,names,aliases).isEmpty())missingRoles<<roles()[role];
       auto* item=model->item(k);item->setEnabled(missingRoles.isEmpty());
       item->setToolTip(missingRoles.isEmpty()?QString():QStringLiteral("缺少 ")+missingRoles.join("、"));
@@ -442,7 +450,7 @@ class Panel : public QWidget
            values.value("torqueUnit").toDouble()!=values.value("torqueUnit").toInt() ||
            values.value("torqueUnit").toInt()<Percent || values.value("torqueUnit").toInt()>KiloNewtonMetre)) return false;
         for(int i=0;i<NRoles;++i){
-          if(i!=YawActiveFlag && !values.value("role"+QString::number(i)).isString()) return false;
+          if(i<YawActiveFlag && !values.value("role"+QString::number(i)).isString()) return false;
           const auto key="limit"+QString::number(i);
           if(!values.contains(key)) continue;
           const auto limits=values.value(key).toArray();
@@ -622,6 +630,23 @@ class Panel : public QWidget
     struct CopyState {std::vector<std::string> names;int role=0;size_t offset=0;};
     auto copying=std::make_shared<CopyState>();
     for(int i=0;i<NRoles;++i)copying->names.push_back(resolve(i,names,aliases).toStdString());
+    const auto meta=qApp->property("bladeScopeSourceLabels").toMap();
+    const auto yawName=QString::fromStdString(copying->names[Yaw]);
+    const auto yawMeta=meta.value(yawName).toMap();
+    if(absoluteYawBinding(yawName,QString::fromStdString(copying->names[Direction]),yawMeta))
+      snap->yawInputError="对风角关联到了绝对风向，请选择带符号对风角；金风可核对 WYAW.Wdir.Ra.F32";
+    if(yawName.isEmpty()&&!copying->names[Direction].empty()&&copying->names[Direction]==copying->names[NacelleHeading])
+      snap->yawInputError="绝对风向和机舱方位须来自两个不同测点";
+    std::vector<int> inputs{Wind,Power};
+    if(yawName.isEmpty()){inputs.push_back(Direction);inputs.push_back(NacelleHeading);}else inputs.push_back(Yaw);
+    bool stats=false,recording=false;
+    for(int role:inputs){
+      const auto m=meta.value(QString::fromStdString(copying->names[role])).toMap();
+      const QString type=m.value("kind").toString();
+      stats|=type=="statistic";recording|=type=="recording";
+      if(type=="action"||type=="event"||type=="snapshot"||type=="counter")snap->yawInputError="事件、快照或计数测点不能作为 M56 连续输入";
+    }
+    if(stats&&recording)snap->yawInputError="统计量与瞬时录波混用，请分别选取同类输入分析";
     if(workspaceContext.value("filterEnabled").toBool(true))for(const auto& v:workspaceContext.value("conditions").toArray()){
       const auto f=v.toObject();if(!f.value("enabled").toBool(true))continue;
       snap->params.workspaceFilters.push_back({std::make_shared<Points>(),f.value("operation").toInt(),f.value("threshold").toDouble()});
@@ -667,6 +692,7 @@ class Panel : public QWidget
     if(!current){status->setText("请关联测点并获取数据");return;}
     if(dirty){status->setText("参数已修改，请点击获取数据");return;}
     const auto snapshot=current;
+    if(!snapshot->yawInputError.isEmpty()){status->setText(snapshot->yawInputError);if(emptyHint)emptyHint->setText(snapshot->yawInputError);return;}
     auto receive=[this,ticket,snapshot](std::shared_ptr<const BladeYaw::Result> result,QString error){
       if(ticket!=generation)return;
       if(!result){status->setText(error);return;}
@@ -697,11 +723,14 @@ class Panel : public QWidget
   }
   QVector<QStringList> yawMetadata() const
   {
-    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.30"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
+    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.31"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
       {"残差显示单位",yawUnit->currentText()},{"配对指标单位","kW"},{"风速段",yawWind->currentText()}};
     if(!yawActive)return rows;
     const auto& r=*yawActive;const auto& c=r.config;
     rows.append({"基线来源",c.baselineMode?"标准曲线参考":"实测零附近角度基线"});
+    rows.append({"角度来源",r.derivedAngle?"来流绝对风向减机舱方位（同基准）":"直接读取有符号对风角，正方向以测点定义为准"});
+    rows.append({"最大匹配时差（功率／角度，s）",num(r.maxPowerLag)+" / "+num(r.maxAngleLag)});
+    rows.append({"达到降额功率指令的剔除数",QString::number(qulonglong(r.setpointLimited))});
     rows.append({"配对方式",c.mirror?"镜像配对":"非对称区间比较"});
     rows.append({"数据起始时间",std::isfinite(r.first)?QDateTime::fromSecsSinceEpoch(qint64(r.first)).toString(Qt::ISODate):QString()});
     rows.append({"数据结束时间",std::isfinite(r.last)?QDateTime::fromSecsSinceEpoch(qint64(r.last)).toString(Qt::ISODate):QString()});
@@ -754,26 +783,28 @@ class Panel : public QWidget
     yawQualityRows.append({"重复或非递增时间记录",QString::number(qulonglong(peak.duplicateTimes))});
     yawQualityRows.append({"当前机组运行范围外交集记录",QString::number(qulonglong(peak.outside))});
     yawQualityRows.append({"实际分析风速范围 m/s",num(peak.low)+"～"+num(peak.high)});
-    yawQualityRows.append({"解释","kW 为实测均值；相对变化和拟合按零附近基线的 0.1 m/s 风速分布加权。浅色为少样本；黑叉为候选，虚线连接相邻且经两个时段复核的候选。"});
-    yawPeakRows={{"风速 (m/s)","原始记录","有效时间桶","日期数","候选角度 °","拟合峰值功率 kW","提示","零附近基线 kW","局部 R²","前后时段最大角差 °","cos³复核角 °"}};
-    yawPeakBinRows={{"风速 (m/s)","角度段 (°)","平均角度 °","原始记录","有效时间桶","平均风速 m/s","平均功率 kW","功率SD kW","提示","同风速平均功率 kW","相对零度变化 %"}};
+    yawQualityRows.append({"解释","kW 为实测均值；相对变化和拟合按零附近基线的 0.1 m/s 风速分布加权。单风速段浅色点为实测值，实线为匹配均值。空心圆为待复核候选，黑叉通过分段与半箱复核。"});
+    yawPeakRows={{"风速 (m/s)","原始记录","有效时间桶","日期数","候选角度 °","拟合峰值功率 kW","提示","零附近基线 kW","局部 R²","分段复核最大角差 °","cos³复核角 °","半箱平移峰位 °","有效覆盖 s","连续片段数"}};
+    yawPeakBinRows={{"风速 (m/s)","角度段 (°)","平均角度 °","原始记录","有效时间桶","平均风速 m/s","平均功率 kW","功率SD kW","提示","同风速平均功率 kW","相对零度变化 %","MAD标记时间桶（保留）"}};
     plot->qwtPlot()->setAxisTitle(QwtPlot::xBottom,"带符号对风角度 (°)");
-    plot->qwtPlot()->setAxisTitle(QwtPlot::yLeft,pct?"相对零度变化 (%)":"实测平均功率 (kW)");
+    plot->qwtPlot()->setAxisTitle(QwtPlot::yLeft,pct?"相对零度变化 (%)":band<0?"实测平均功率 (kW)":"原始与同风速平均功率 (kW)");
     for(const auto& b:peak.bands){if(band>=0&&b.index!=band)continue;
       const auto wind=BladeYawUI::range(b.low,b.high);
       yawPeakRows.append({wind,QString::number(qulonglong(b.samples)),QString::number(qulonglong(b.blocks)),QString::number(qulonglong(b.groups)),
-        b.valid?num(b.peak):QString(),b.valid?num(b.peakPower):QString(),QString::fromStdString(b.reason),num(b.baseline),num(b.rSquared),num(b.timeCheck),num(b.cosinePeak)});
+        b.valid?num(b.peak):QString(),b.valid?num(b.peakPower):QString(),QString::fromStdString(b.reason),num(b.baseline),num(b.rSquared),num(b.timeCheck),num(b.cosinePeak),num(b.shiftedPeak),num(b.coveredSeconds),QString::number(qulonglong(b.segments))});
       if(band>=0)detail=QString::fromStdString(b.reason);
-      const auto color=QColor::fromHsv((b.index*67+28)%360,180,180);Points segment,dots,sparse;int previous=-2,part=0;
+      const auto color=QColor::fromHsv((b.index*67+28)%360,180,180);Points segment,dots,sparse,rawDots;int previous=-2,part=0;
       auto flush=[&]{if(segment.empty())return;++part;layer(part==1?wind+" m/s":wind+QString(" m/s #%1").arg(part),segment,1,color,QwtPlotCurve::Lines,false,1);if(part>1&&!layers.empty())layers.back().first->setItemAttribute(QwtPlotItem::Legend,false);segment.clear();};
       for(const auto& a:b.bins){const double lo=c.angleLow+a.index*c.angleStep,hi=std::min(c.angleHigh,lo+c.angleStep);
-        yawPeakBinRows.append({wind,BladeYawUI::range(lo,hi),num(a.angle),QString::number(qulonglong(a.samples)),QString::number(qulonglong(a.blocks)),num(a.wind),num(a.power),num(a.sd),a.blocks<3?"样本较少":std::isfinite(a.matched)?"已匹配风速":"共同风速覆盖不足",num(a.matched),num(a.relative)});
-        const double y=pct?a.relative:a.power;
+        yawPeakBinRows.append({wind,BladeYawUI::range(lo,hi),num(a.angle),QString::number(qulonglong(a.samples)),QString::number(qulonglong(a.blocks)),num(a.wind),num(a.power),num(a.sd),a.blocks<3?"样本较少":std::isfinite(a.matched)?"已匹配风速":"共同风速覆盖不足",num(a.matched),num(a.relative),QString::number(qulonglong(a.flagged))});
+        if(!pct&&band>=0)rawDots.push_back({a.angle,a.power});
+        const double y=pct?a.relative:band>=0?a.matched:a.power;
         if(!std::isfinite(y)){flush();previous=-2;continue;}
         if(a.index!=previous+1||a.blocks<3)flush();
         if(a.blocks>=3){segment.push_back({a.angle,y});dots.push_back({a.angle,y});previous=a.index;}
         else{sparse.push_back({a.angle,y});previous=-2;}
       }flush();
+      layer("实测均值 "+wind,rawDots,1,color.lighter(160),QwtPlotCurve::Dots,false,1);
       layer("分箱点 "+wind+" m/s",dots,1,color,QwtPlotCurve::Dots,false,1);
       if(part&&!dots.empty())layers.back().first->setItemAttribute(QwtPlotItem::Legend,false);
       layer("少样本 "+wind+" m/s",sparse,1,color.lighter(170),QwtPlotCurve::Dots,false,1);
@@ -785,7 +816,8 @@ class Panel : public QWidget
         layers.back().first->setItemAttribute(QwtPlotItem::Legend,false);
         Point pt{b.peak,project(b.peakPower)};
         layer("候选峰值 "+wind+" m/s",{pt},3,Qt::black,QwtPlotCurve::Dots,false,1);
-        layers.back().first->setSymbol(new QwtSymbol(QwtSymbol::XCross,QBrush(),QPen(Qt::black,2),QSize(9,9)));
+        layers.back().first->setStyle(QwtPlotCurve::NoCurve);
+        layers.back().first->setSymbol(new QwtSymbol(b.repeated?QwtSymbol::XCross:QwtSymbol::Ellipse,QBrush(Qt::NoBrush),QPen(b.repeated?QColor(Qt::black):color,2),QSize(9,9)));
         layers.back().first->setItemAttribute(QwtPlotItem::Legend,false);
         if(b.repeated&&band<0){
           if(b.index==lastConfirmed+1){
@@ -1240,7 +1272,22 @@ protected:
   {
     if(watched==canvas&&event->type()==QEvent::Resize&&emptyHint)emptyHint->setGeometry(canvas->rect());
     if(watched==canvas&&displayKind==M56&&yawActive&&event->type()==QEvent::ToolTip){
-      if(yawView->currentIndex()==2){QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(),"请在分析结果中查看各风速段候选角、风速匹配结果与时段复核说明",canvas);return true;}
+      if(yawView->currentIndex()==2){
+        auto* e=static_cast<QHelpEvent*>(event);
+        const double x=plot->qwtPlot()->invTransform(QwtPlot::xBottom,e->pos().x());
+        const auto& cfg=yawActive->config;
+        const int id=BladeYawPeak::idx(x,cfg.angleLow,cfg.angleHigh,cfg.angleStep);
+        QString hint="选择单个风速段查看实测和匹配均值";
+        for(const auto& b:yawActive->peak.bands)if(b.index==yawWind->currentData().toInt()){
+          hint="此角度箱缺少样本";
+          for(const auto& a:b.bins)if(a.index==id){
+            hint=QString("风速 %1 m/s，角度 %2°，时间桶 %3\n实测 %4 kW，同风速匹配 %5 kW，零附近基线 %6 kW\n本风速段覆盖 %7 s，连续片段 %8")
+              .arg(BladeYawUI::range(b.low,b.high),num(a.angle)).arg(qulonglong(a.blocks))
+              .arg(num(a.power),std::isfinite(a.matched)?num(a.matched):"不足",std::isfinite(b.baseline)?num(b.baseline):"不足",num(b.coveredSeconds)).arg(qulonglong(b.segments));break;
+          }
+        }
+        QToolTip::showText(e->globalPos(),hint,canvas);return true;
+      }
       const auto* e=static_cast<QHelpEvent*>(event);const double x=plot->qwtPlot()->invTransform(QwtPlot::xBottom,e->pos().x());
       const auto& c=yawActive->config;const bool pair=yawView->currentIndex()==1;const int band=yawWind->currentData().toInt();
       if(pair){const int bin=BladeYaw::index(x,c.positiveLow,c.positiveHigh,c.pairStep);

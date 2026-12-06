@@ -55,6 +55,9 @@ inline void verifyTorqueProjection(QWidget* window,const QString& output,std::fu
 inline void verifyYawPeak(QWidget* window,const QString& output,std::function<void(QString)> fail)
 {
   auto data=std::make_shared<PJ::PlotDataMapRef>();
+  if(!absoluteYawBinding("WTUR.Wdir.Ra.F32.abs","",{})||absoluteYawBinding("WYAW.Wdir.Ra.F32","WTUR.Wdir.Ra.F32.abs",{})){
+    fail("M56 absolute-direction binding");return;
+  }
   double t=86400.;
   for(int angle=-20;angle<=20;angle+=2)for(int n=0;n<6;++n){
     data->addNumeric("peak_wind")->second.pushBack({t,7.15});
