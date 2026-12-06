@@ -67,9 +67,9 @@ inline Candidate score(int role,const Signal& s){
  }
  return out;
 }
-inline std::vector<Candidate> candidates(int role,const std::vector<Signal>& signals){
+inline std::vector<Candidate> candidates(int role,const std::vector<Signal>& inputSignals){
  std::vector<Candidate> result;
- for(const auto& s:signals){auto c=score(role,s);if(c.score)result.push_back(c);}
+ for(const auto& s:inputSignals){auto c=score(role,s);if(c.score)result.push_back(c);}
  std::sort(result.begin(),result.end(),[](const Candidate& a,const Candidate& b){return a.score==b.score?a.key<b.key:a.score>b.score;});
  if(result.size()>1)for(auto& c:result)c.ambiguous=true;
  return result;

@@ -55,15 +55,15 @@ inline void verifyTorqueProjection(QWidget* window,const QString& output,std::fu
 
 inline void verifyAutoFill(){
   using namespace BladeAuto;
-  std::vector<Signal> signals{{"p","WCNV.PwrAt.Ra.F32","变流器有功功率","kW","recording",true},
+  std::vector<Signal> inputSignals{{"p","WCNV.PwrAt.Ra.F32","变流器有功功率","kW","recording",true},
     {"yaw","WYAW.Wdir.Ra.F32","对风角度","deg","recording",true},
     {"direction","WTUR.Wdir.Ra.F32.abs","绝对风向","deg","recording",true}};
-  auto power=candidates(Power,signals),yaw=candidates(Yaw,signals),direction=candidates(Direction,signals);
+  auto power=candidates(Power,inputSignals),yaw=candidates(Yaw,inputSignals),direction=candidates(Direction,inputSignals);
   if(power.size()!=1||power[0].ambiguous||yaw.size()!=1||yaw[0].key!="yaw"||direction.size()!=1||direction[0].key!="direction")throw std::runtime_error("测点角色语义识别失败");
-  signals.push_back({"p[2]","WCNV.PwrAt.Ra.F32","有功功率","kW","recording",true});
-  if(!candidates(Power,signals)[0].ambiguous)throw std::runtime_error("同名多源未标记歧义");
-  signals[0].valid=false;signals[3].valid=false;
-  if(!candidates(Power,signals).empty())throw std::runtime_error("无效信号参与自动填充");
+  inputSignals.push_back({"p[2]","WCNV.PwrAt.Ra.F32","有功功率","kW","recording",true});
+  if(!candidates(Power,inputSignals)[0].ambiguous)throw std::runtime_error("同名多源未标记歧义");
+  inputSignals[0].valid=false;inputSignals[3].valid=false;
+  if(!candidates(Power,inputSignals).empty())throw std::runtime_error("无效信号参与自动填充");
   QJsonObject curve{{"model","金风GWH221-6.25"},{"notes","26m/s切出为假设"},{"points",QJsonArray{QJsonArray{2.5,95},QJsonArray{12,6250},QJsonArray{13,6250},QJsonArray{14,6250},QJsonArray{26,0}}}};
   auto suggestions=BladeAuto::parameters(curve);bool rated=false,diameter=false;
   for(const auto& s:suggestions){rated|=s.key=="rated"&&s.value==6250;diameter|=s.key=="diameter"&&s.value==221;
@@ -236,7 +236,7 @@ inline void verifyM01(QWidget* window, PJ::PlotDataMapRef& data, QToolButton* en
     }
 
     const auto bufferPath=QDir(output).filePath("B250208_1200_DEMO.txt");
-    QFile bufferFile(bufferPath);QByteArray bufferBytes("#DEMO : buffersave version 1.0.0.2\n#WindTurbineType:DEMO;ActiveTime:120000.017\n# ------- analog signals\n#Time");
+    QFile bufferFile(bufferPath);QByteArray bufferBytes("#DEMO : buffersave version 1.0.0.2\n#WindTurbineType:DEMO;ActiveTime:120000.017\n# ------- analog inputSignals\n#Time");
     for(int column=1;column<=168;++column)bufferBytes+=";signal"+QByteArray::number(column);
     bufferBytes+='\n';for(int index=-3000;index<=3000;++index){if(index==1)continue;bufferBytes+=QByteArray::number(index);for(int column=1;column<=168;++column)bufferBytes+=';'+QByteArray::number(column);bufferBytes+='\n';}
     if(!bufferFile.open(QIODevice::WriteOnly)||bufferFile.write(bufferBytes)!=bufferBytes.size()){fail("write buffersave fixture");return;}bufferFile.close();
