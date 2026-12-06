@@ -18,14 +18,15 @@ struct Config
   int minSamples=20,baselineMode=0;
   double sectorStart=0,sectorEnd=360;
   bool sectorCustom=false;
+  bool pitchFilter=false,pitchSensitivity=true;double pitchLow=-1,pitchHigh=0;
   bool steady=false;
   bool mirror=true,poolDates=false,groupDates=true,rejectYaw=false;
 };
-enum Rejection { Time,Alignment,Nonfinite,Physical,State,Fault,Curtailment,Transition,YawActive,Window,RejectionCount };
+enum Rejection { Time,Alignment,Nonfinite,Physical,State,Fault,Curtailment,Transition,YawActive,Window,PitchMissing,PitchTime,PitchRange,RejectionCount };
 inline const char* reasonName(int i)
 {
   static const char* names[]={"时间无效或范围外","时间匹配失败","必需信号非有限值","物理范围外",
-    "运行状态不符","故障或标志无效","限功率或标志无效","启停或标志无效","偏航活动或标志无效","分析窗口外"};
+    "运行状态不符","故障或标志无效","限功率或标志无效","启停或标志无效","偏航活动或标志无效","分析窗口外","桨距角缺测或非有限值","桨距角时间匹配失败","桨距角范围外"};
   return names[i];
 }
 struct Sample
@@ -57,7 +58,7 @@ struct Result
 {
   Config config;Params filters;BladeYawPeak::Result peak,customPeak;
   std::array<BladeYawPeak::Result,8> sectorPeaks;size_t missingDirection=0;
-  size_t unstable=0,steadyMissing=0;
+  size_t unstable=0,steadyMissing=0,relaxedAccepted=0;
   size_t input=0,accepted=0,missingBaseline=0,sparseBaseline=0,excludedPercent=0;
   size_t zeroAngle=0,outsidePairs=0,pairCandidates=0,unmatched=0;
   std::array<size_t,RejectionCount> rejected{};
@@ -104,6 +105,8 @@ inline bool inSector(double angle,double start,double end){
 inline void validate(const Config& c,const Params& p)
 {
   BladeYawPeak::validate(c.peak);
+  if(c.pitchFilter&&(!std::isfinite(c.pitchLow)||!std::isfinite(c.pitchHigh)||c.pitchLow>c.pitchHigh))
+    throw std::runtime_error("桨距角下限须小于或等于上限");
   if(!std::isfinite(c.sectorStart)||!std::isfinite(c.sectorEnd)||c.sectorStart==c.sectorEnd)
     throw std::runtime_error("自定义风向范围须非空，可跨0度");
   binCount(c.windLow,c.windHigh,c.windStep);binCount(c.angleLow,c.angleHigh,c.angleStep);
@@ -182,6 +185,7 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
   for(const auto& channel:channels)
     for(size_t i=1;i<channel.size();++i)
       if(!std::isfinite(channel[i].x)||channel[i].x<channel[i-1].x)throw std::runtime_error("测点时间须有限且非递减，请重新导入排序");
+  if(c.pitchFilter&&channels[Pitch].empty())throw std::runtime_error("已启用桨距角筛选，请在测点关联中选择桨距角");
   if(p.filterState&&channels[Status].empty())throw std::runtime_error("已启用状态筛选，请关联运行状态");
   if(c.rejectYaw&&channels[YawActiveFlag].empty())throw std::runtime_error("请关联偏航运行信号");
   for(int role:{int(FaultFlag),int(CurtailFlag),int(TransitionFlag)})
@@ -194,7 +198,7 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
     if(deltas.empty())return missing();
     auto mid=deltas.begin()+deltas.size()/2;std::nth_element(deltas.begin(),mid,deltas.end());return *mid;
   };
-  const double directionCadence=cadence(channels[Direction]);
+  const double directionCadence=cadence(channels[Direction]),pitchCadence=cadence(channels[Pitch]);
   const double powerCadence=cadence(channels[Power]),angleCadence=cadence(channels[r.derivedAngle?Direction:Yaw]),headingCadence=cadence(channels[NacelleHeading]);
   std::array<size_t,NRoles> cursors{};double lastYaw=missing();
   for(size_t i=0;i<channels[Wind].size();++i){
@@ -213,6 +217,13 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
     const double powerLag=alignmentLag(Power,powerCadence),angleLag=alignmentLag(r.derivedAngle?Direction:Yaw,angleCadence);
     const double headingLag=r.derivedAngle?alignmentLag(NacelleHeading,headingCadence):0;
     if(!(powerLag<=p.tolerance&&angleLag<=p.tolerance&&headingLag<=p.tolerance)){++r.rejected[Alignment];continue;}
+    if(c.pitchFilter){
+      const double lag=alignmentLag(Pitch,pitchCadence);
+      if(!(lag<=p.tolerance)){++r.rejected[PitchTime];continue;}
+      const double pitch=read(Pitch);
+      if(!std::isfinite(pitch)){++r.rejected[PitchMissing];continue;}
+      if(pitch<c.pitchLow||pitch>c.pitchHigh){++r.rejected[PitchRange];continue;}
+    }
     const double wind=anchor.y,power=read(Power),rawAngle=r.derivedAngle?read(Direction)-read(NacelleHeading):read(Yaw);
     if(!std::isfinite(wind)||!std::isfinite(power)||!std::isfinite(rawAngle)){++r.rejected[Nonfinite];continue;}
     const double angle=normalize(rawAngle);
@@ -341,6 +352,22 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
   if(c.steady&&r.peak.bands.empty()&&r.unstable)
     r.peak.outcome=r.steadyMissing?"稳态识别缺少桨距或转速，未生成峰值曲线；请关联测点或关闭稳态识别":"当前片段未通过稳态检查；可关闭稳态识别查看全部趋势";
 
+  if(c.pitchFilter&&c.pitchSensitivity){
+    Config wider=c;wider.pitchSensitivity=false;wider.pitchLow-=.25;wider.pitchHigh+=.25;
+    auto relaxed=analyze(channels,p,wider,excluded,day,stop);
+    r.relaxedAccepted=relaxed.accepted;
+    auto compare=[&](BladeYawPeak::Result& result,const BladeYawPeak::Result& reference){
+      for(auto& band:result.bands)if(band.valid){
+        const auto it=std::find_if(reference.bands.begin(),reference.bands.end(),[&](const BladeYawPeak::Band& b){return b.index==band.index;});
+        if(it!=reference.bands.end()&&it->valid){
+          band.pitchShift=std::abs(band.peak-it->peak);
+          if(band.pitchShift>c.angleStep){band.repeated=false;band.reason="对桨距角范围敏感";}
+        }else{band.repeated=false;band.reason="放宽桨距范围后峰位未复现";}
+      }
+    };
+    compare(r.peak,relaxed.peak);compare(r.customPeak,relaxed.customPeak);
+    for(int k=0;k<8;++k)compare(r.sectorPeaks[k],relaxed.sectorPeaks[k]);
+  }
   return r;
 }
 }

@@ -11,6 +11,8 @@
 #include <QSpinBox>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QPushButton>
+#include <QGroupBox>
 
 namespace BladeYawUI
 {
@@ -28,6 +30,7 @@ inline Config config(const QJsonObject& o)
   c.minSamples=int(n("minSamples",20));c.baselineMode=int(n("baselineMode",0));
   c.mirror=o.value("mirror").toBool(true);c.poolDates=o.value("poolDates").toBool();c.groupDates=o.value("groupDates").toBool(true);c.rejectYaw=o.value("rejectYaw").toBool();
   c.sectorStart=n("sectorStart",0);c.sectorEnd=n("sectorEnd",360);
+  c.pitchFilter=o.value("pitchFilter").toBool(false);c.pitchLow=n("pitchLow",-1);c.pitchHigh=n("pitchHigh",0);
   c.steady=o.value("steady").toBool(false);
   c.simpleMode=o.value("simpleBins").toBool(false);
   return c;
@@ -51,6 +54,19 @@ public:
     };
     auto check=[&](QString key,QString label,bool initial){auto* control=new QCheckBox(label);
       control->setChecked(values.value(key).toBool(initial));control->setObjectName("m56_"+key);checks[key]=control;form->addRow(control);};
+    auto* pitchOptions=new QGroupBox("桨距角范围筛选（指定控制工况）");
+    pitchOptions->setCheckable(true);pitchOptions->setChecked(values.value("pitchFilter").toBool(false));
+    auto* pitchLayout=new QFormLayout(pitchOptions);
+    for(const auto& item:QList<QPair<QString,double>>{{"pitchLow",-1},{"pitchHigh",0}}){
+      auto* spin=new QDoubleSpinBox;spin->setRange(-180,180);spin->setDecimals(2);
+      spin->setValue(values.value(item.first).toDouble(item.second));spin->setObjectName("m56_"+item.first);
+      numbers[item.first]=spin;pitchLayout->addRow(item.first=="pitchLow"?"有效下限 (°)":"有效上限 (°)",spin);
+    }
+    auto* presets=new QWidget;auto* buttons=new QHBoxLayout(presets);
+    for(int k=0;k<2;++k){auto* b=new QPushButton(k?"0°附近":"−0.5°附近");buttons->addWidget(b);
+      connect(b,&QPushButton::clicked,this,[this,k]{numbers["pitchLow"]->setValue(k?-.5:-1);numbers["pitchHigh"]->setValue(k?.5:0);});}
+    pitchLayout->addRow(presets);form->addRow(pitchOptions);
+    connect(pitchOptions,&QGroupBox::toggled,this,[this](bool enabled){original["pitchFilter"]=enabled;});
     if(simple){
       auto interval=[&](QString low,QString high,QString label,double lo,double hi,double minimum,double maximum){
         auto* row=new QWidget;auto* line=new QHBoxLayout(row);line->setContentsMargins(0,0,0,0);

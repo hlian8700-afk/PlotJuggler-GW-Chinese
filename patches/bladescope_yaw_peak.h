@@ -16,9 +16,16 @@ struct Band {
   size_t samples=0,blocks=0,groups=0;bool valid=false;std::string reason;
   std::vector<AngleBin> bins;Points fitted;
   double baseline=missing(),rSquared=missing(),timeCheck=missing(),cosinePeak=missing();
+  double pitchShift=missing();
   double shiftedPeak=missing(), coveredSeconds=0; size_t segments=0;
   bool repeated=false;
 };
+inline std::string state(const Band& b){
+  if(!b.valid)return "仅展示趋势";
+  if(b.repeated)return "复核通过";
+  if(b.reason.find("敏感")!=std::string::npos||b.reason.find("不一致")!=std::string::npos||b.reason.find("未复现")!=std::string::npos)return "候选角不稳定";
+  return "候选角，待复核";
+}
 struct Result {
   std::map<int,std::map<int,Bin>> referenceWind;
   std::vector<Band> bands;size_t input=0,used=0,timeBuckets=0,outside=0,duplicateTimes=0,gaps=0;

@@ -64,6 +64,17 @@ int main()
   assert(sectorResult.sectorPeaks[0].used>0&&sectorResult.sectorPeaks[2].used>0);
   size_t sectorTotal=0;for(auto& result:sectorResult.sectorPeaks)sectorTotal+=result.used;
   assert(sectorTotal==sectorResult.peak.used);
+  auto pitchData=fixture(0);pitchData[Pitch]=pitchData[Yaw];
+  for(size_t i=0;i<pitchData[Pitch].size();++i)pitchData[Pitch][i].y=i%3==0?-1:i%3==1?0:.5;
+  auto pitchConfig=c;pitchConfig.pitchFilter=true;pitchConfig.pitchLow=-1;pitchConfig.pitchHigh=0;
+  auto pitched=BladeYaw::analyze(pitchData,p,pitchConfig,{},day);
+  assert(pitched.accepted+pitched.rejected[BladeYaw::PitchRange]==pitched.input&&pitched.accepted>0);
+  auto missingPitch=pitchData;missingPitch[Pitch][0].y=missing();
+  assert(BladeYaw::analyze(missingPitch,p,pitchConfig,{},day).rejected[BladeYaw::PitchMissing]==1);
+  auto timedPitch=pitchData;timedPitch[Pitch][1].x+=.1;
+  assert(BladeYaw::analyze(timedPitch,p,pitchConfig,{},day).rejected[BladeYaw::PitchTime]>0);
+  pitchData[Pitch].clear();bool noPitch=false;
+  try{BladeYaw::analyze(pitchData,p,pitchConfig,{},day);}catch(...){noPitch=true;}assert(noPitch);
   c.baselineMode=1;p.reference={{6,500},{9,2000}};
   auto standard=BladeYaw::analyze(fixture(0),p,c,{},day);assert(standard.missingBaseline==0);
   std::atomic_bool stop{true};bool canceled=false;
