@@ -7,7 +7,7 @@
 #include <QJsonArray>
 namespace BladeAuto {
 using namespace BladeFit;
-inline QString norm(QString value){return value.toLower().remove(QRegularExpression("[^a-z0-9\\p{Han}]"));}
+inline QString norm(QString value){static const QRegularExpression expression("[^a-z0-9\\p{Han}]");return value.toLower().remove(expression);}
 inline QStringList labels(int role){
  static const QStringList names[]={
   {"风速","机舱风速","风速实时值","windspeed","grWindSpeed","WTUR.WSpd.Ra.F32"},
@@ -42,7 +42,7 @@ inline Candidate score(int role,const Signal& s){
  bool command=text.contains("指令")||text.contains("command")||text.contains("setpoint");
  if((role==Power||role==TorquePct||role==Pitch||role==Pitch2||role==Pitch3)&&command)return out;
  if(role==Yaw&&(text.contains("绝对")||raw.contains("abs")||text.contains("nacelleposition")))return out;
- if(role==Direction&&(text.contains("对风")||raw=="wyawwdirraf32"))return out;
+ if(role==Direction&&((text.contains("对风")&&!text.contains("绝对风"))||raw=="wyawwdirraf32"))return out;
  if(role==Power&&(text.contains("无功")||text.contains("reactive")||text.contains("限值")))return out;
  if(role==Rotor&&text.contains("发电机"))return out;
  if(role==Generator&&text.contains("叶轮"))return out;
