@@ -2745,7 +2745,7 @@ Update-BladeThemeSource "plotjuggler_app/mainwindow.cpp" @(
   auto refreshSourceMode = [sourceModeLabel] { sourceModeLabel->setText(QStringLiteral("数据源：") + BladeSource::settings().vendor); };
   refreshSourceMode();
   connect(sourceProperties, &QAction::triggered, this, [this, refreshSourceMode] {
-    BladeSourceUI::properties(this); refreshSourceMode();
+    if(BladeSourceUI::properties(this)){_curvelist_widget->refreshColumns();if(auto* mode=_curvelist_widget->findChild<QComboBox*>("bladeSourceLabelMode"))QMetaObject::invokeMethod(mode,"currentIndexChanged",Qt::DirectConnection,Q_ARG(int,mode->currentIndex()));} refreshSourceMode();
   });
 '@ }
   @{ Old = @'
@@ -2892,5 +2892,32 @@ Update-BladeThemeSource "plotjuggler_app/plotwidget.cpp" @(
  @{ Old = '    info = PlotWidgetBase::addCurve(name, it1->second, color);'; New = @'
     info = PlotWidgetBase::addCurve(name, it1->second, color);
     if(info)if(auto* sourceCurve=dynamic_cast<BladeSourcePlot::Curve*>(info->curve))sourceCurve->setOffsetGetter([this]{return timeOffset();});
+'@ }
+)
+
+# Separate imported mapping batches by the chosen vendor; preserve legacy Goldwind path.
+Update-BladeThemeSource "plotjuggler_app/curvelist_panel.cpp" @(
+ @{ Old = '  return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)+"/gw_tag_mapping_batches.json";'; New = @'
+  const auto vendor=QSettings().value("BladeScope/source/vendor",QStringLiteral("金风")).toString();
+  const auto file=vendor==QStringLiteral("金风")?QStringLiteral("gw_tag_mapping_batches.json"):"tag_mapping_"+QString::fromLatin1(QCryptographicHash::hash(vendor.toUtf8(),QCryptographicHash::Sha256).toHex())+".json";
+  return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)+"/"+file;
+'@ }
+ @{ Old = '  QFile legacy(dir + "/gw_tag_mapping.json");'; New = @'
+  if(QSettings().value("BladeScope/source/vendor",QStringLiteral("金风")).toString()!=QStringLiteral("金风"))return {};
+  QFile legacy(dir + "/gw_tag_mapping.json");
+'@ }
+ @{ Old = @'
+void CurveListPanel::refreshColumns()
+{
+  goldwindReloadSearchAliases();
+'@; New = @'
+void CurveListPanel::refreshColumns()
+{
+  goldwindReloadChineseNames();
+  QVariantMap sourceAliases=QCoreApplication::instance()->property("bladeScopeRecordingAliases").toMap();
+  for(auto it=goldwindChineseNames().cbegin();it!=goldwindChineseNames().cend();++it)if(!sourceAliases.contains(it.key()))sourceAliases[it.key()]=it.value();
+  QCoreApplication::instance()->setProperty("bladeScopeTagAliases",sourceAliases);
+  QCoreApplication::instance()->setProperty("bladeScopeMappingVendor",QSettings().value("BladeScope/source/vendor",QStringLiteral("金风")));
+  goldwindReloadSearchAliases();
 '@ }
 )

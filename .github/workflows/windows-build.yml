@@ -320,7 +320,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $versionTag = "v3.17.0.27-preview.2"
+          $versionTag = "v3.17.0.27-preview.3"
           $portable = "BladeScope-3.17.0.27-win64-portable.zip"
           $installer = "customization/installer/BladeScope-3.17.0.27-win64-Setup.exe"
           $bundle = "BladeScope-3.17.0.27-win64.zip"
