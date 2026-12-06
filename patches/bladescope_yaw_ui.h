@@ -27,6 +27,7 @@ inline Config config(const QJsonObject& o)
   c.deadband=n("deadband",1);c.minCoverage=n("minCoverage",.5);c.mixedFraction=n("mixedFraction",.3);
   c.minSamples=int(n("minSamples",20));c.baselineMode=int(n("baselineMode",0));
   c.mirror=o.value("mirror").toBool(true);c.poolDates=o.value("poolDates").toBool();c.groupDates=o.value("groupDates").toBool(true);c.rejectYaw=o.value("rejectYaw").toBool();
+  c.steady=o.value("steady").toBool(false);
   c.simpleMode=o.value("simpleBins").toBool(false);
   return c;
 }
@@ -67,6 +68,8 @@ public:
       interval("angleLow","angleHigh","对风角度范围 (°)",values.value("angleLow").toDouble(-20),values.value("angleHigh").toDouble(20),-180,179.99);
       number("angleStep","角度分组宽度 (°)",2,.1,180);
       if(!values.value("simpleBins").toBool())numbers["angleStep"]->setValue(2);
+      check("rejectYaw","排除偏航活动（需关联标志）",false);
+      check("steady","自动识别稳态片段（60秒窗口）",false);
       auto* hint=new QLabel(QString("当前机组：切入 %1、额定 %2、切出 %3 m/s；请在“机组与计算”核对。\n先绘制有效分箱曲线；浅色点表示样本较少，缺箱断线。拟合仅在峰值两侧数据足够时显示，不要求60秒稳定块或多个日期。候选角度不是控制补偿量。").arg(machine.cutIn).arg(machine.ratedWind>0?QString::number(machine.ratedWind):QString("未设置")).arg(machine.cutOut));
       hint->setWordWrap(true);form->addRow(hint);return;
     }

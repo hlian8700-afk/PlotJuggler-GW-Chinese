@@ -16,6 +16,7 @@ struct Config
   double physicalWindHigh=60,physicalPowerLow=0,physicalPowerHigh=20000;
   double deadband=1,minCoverage=.5,mixedFraction=.3;
   int minSamples=20,baselineMode=0;
+  bool steady=false;
   bool mirror=true,poolDates=false,groupDates=true,rejectYaw=false;
 };
 enum Rejection { Time,Alignment,Nonfinite,Physical,State,Fault,Curtailment,Transition,YawActive,Window,RejectionCount };
@@ -53,6 +54,7 @@ struct ResidualBin
 struct Result
 {
   Config config;Params filters;BladeYawPeak::Result peak;
+  size_t unstable=0,steadyMissing=0;
   size_t input=0,accepted=0,missingBaseline=0,sparseBaseline=0,excludedPercent=0;
   size_t zeroAngle=0,outsidePairs=0,pairCandidates=0,unmatched=0;
   std::array<size_t,RejectionCount> rejected{};
@@ -277,6 +279,28 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
       if(!std::isfinite(r.samples[high].residual)||r.samples[i].residual>r.samples[high].residual)high=i;
     }
     std::set<size_t> keep{begin,end-1,low,high};r.display.insert(r.display.end(),keep.begin(),keep.end());
+  }
+  if(c.steady){
+    std::map<long long,std::vector<size_t>> windows;
+    for(size_t i=0;i<r.samples.size();++i)windows[(long long)std::floor(r.samples[i].time/60)].push_back(i);
+    size_t pitchCursor=0,speedCursor=0;
+    const int speedRole=p.generator?Generator:Rotor;
+    for(const auto& window:windows){
+      canceled(stop);Bin winds,powers,pitches,speeds;bool complete=true;
+      double largestGap=0,previous=missing();
+      for(auto i:window.second){
+        const auto& v=r.samples[i];winds.add(0,v.wind);powers.add(0,v.power);
+        if(std::isfinite(previous))largestGap=std::max(largestGap,v.time-previous);previous=v.time;
+        double pitch=match(channels[Pitch],pitchCursor,v.time,p.tolerance,false);
+        double speed=match(channels[speedRole],speedCursor,v.time,p.tolerance,false);
+        complete&=std::isfinite(pitch)&&std::isfinite(speed);
+        if(std::isfinite(pitch))pitches.add(0,pitch);if(std::isfinite(speed))speeds.add(0,speed);
+      }
+      const double span=r.samples[window.second.back()].time-r.samples[window.second.front()].time;
+      const bool stable=complete&&span>=45&&largestGap<=15&&winds.sd()<=.5&&pitches.sd()<=1&&
+        speeds.y>0&&speeds.sd()/speeds.y<=.05&&p.rated>0&&powers.sd()/p.rated<=.05;
+      for(auto i:window.second)if(!stable){r.samples[i].peakSettled=false;++r.unstable;if(!complete)++r.steadyMissing;}
+    }
   }
   r.peak=BladeYawPeak::analyze(r.samples,p,c.peak,c.windLow,c.windHigh,c.windStep,c.angleLow,c.angleHigh,c.angleStep,stop,c.baselineLow,c.baselineHigh,c.minBaselinePower);
   return r;

@@ -227,7 +227,7 @@ jobs:
       - name: Package portable x64 build
         shell: pwsh
         run: |
-          Compress-Archive -Path "$env:GITHUB_WORKSPACE\stage\*" -DestinationPath "$env:GITHUB_WORKSPACE\BladeScope-3.17.0.31-win64-portable.zip" -Force
+          Compress-Archive -Path "$env:GITHUB_WORKSPACE\stage\*" -DestinationPath "$env:GITHUB_WORKSPACE\BladeScope-3.17.0.32-win64-portable.zip" -Force
 
       - name: Build Windows EXE installer
         shell: pwsh
@@ -238,14 +238,14 @@ jobs:
           if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc "/DStageDir=$env:GITHUB_WORKSPACE\stage" "customization/installer/goldwind.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler failed." }
-          $setup = "customization/installer/BladeScope-3.17.0.31-win64-Setup.exe"
+          $setup = "customization/installer/BladeScope-3.17.0.32-win64-Setup.exe"
           if (!(Test-Path $setup)) { throw "Expected installer EXE not found." }
           Write-Host "Installer created: $setup"
 
       - name: Smoke test EXE installer and Chinese mapping
         shell: pwsh
         run: |
-          $setup = Join-Path $env:GITHUB_WORKSPACE "customization/installer/BladeScope-3.17.0.31-win64-Setup.exe"
+          $setup = Join-Path $env:GITHUB_WORKSPACE "customization/installer/BladeScope-3.17.0.32-win64-Setup.exe"
           $target = Join-Path $env:RUNNER_TEMP "BladeScope-SmokeTest"
           $proc = Start-Process -FilePath $setup -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$target") -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Installer failed with exit code $($proc.ExitCode)" }
@@ -313,10 +313,10 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event.repository.private && 'BladeScope-3.17.0.31-win64' || 'BladeScope-3.17.0.31-win64-demo' }}
+          name: ${{ github.event.repository.private && 'BladeScope-3.17.0.32-win64' || 'BladeScope-3.17.0.32-win64-demo' }}
           path: |
-            BladeScope-3.17.0.31-win64-portable.zip
-            customization/installer/BladeScope-3.17.0.31-win64-Setup.exe
+            BladeScope-3.17.0.32-win64-portable.zip
+            customization/installer/BladeScope-3.17.0.32-win64-Setup.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -326,15 +326,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $versionTag = "v3.17.0.31-preview.1"
-          $portable = "BladeScope-3.17.0.31-win64-portable.zip"
-          $installer = "customization/installer/BladeScope-3.17.0.31-win64-Setup.exe"
-          $bundle = "BladeScope-3.17.0.31-win64.zip"
+          $versionTag = "v3.17.0.32-preview.1"
+          $portable = "BladeScope-3.17.0.32-win64-portable.zip"
+          $installer = "customization/installer/BladeScope-3.17.0.32-win64-Setup.exe"
+          $bundle = "BladeScope-3.17.0.32-win64.zip"
           Compress-Archive -LiteralPath $portable, $installer -DestinationPath $bundle -CompressionLevel NoCompression
           $notes = Join-Path $env:RUNNER_TEMP "bladescope-release-notes.md"
           @'
           M56 单风速段并列显示匹配均值与原始点；空心圆为候选，黑叉通过分段、半箱平移复核。数据质量与 CSV 提供时差、覆盖和异常标记。
           '@ | Set-Content -LiteralPath $notes -Encoding UTF8
-          gh release create $versionTag $installer $portable $bundle --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "BladeScope 3.17.0.31 M56 简化偏航曲线预览" --notes-file $notes --prerelease
+          gh release create $versionTag $installer $portable $bundle --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "BladeScope 3.17.0.32 M56 简化偏航曲线预览" --notes-file $notes --prerelease
           if ($LASTEXITCODE -ne 0) { throw "Release publication failed; existing releases are not overwritten" }
 

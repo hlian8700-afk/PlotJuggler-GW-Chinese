@@ -31,7 +31,7 @@ inline const QStringList& kinds()
 inline const QStringList& roles()
 {
   static const QStringList names={"风速 (m/s)","有功功率 (kW)","叶轮转速 (rpm)","发电机转速 (rpm)",
-    "桨距角 (°)","绝对风向 (°)","对风角度 (°)","转矩（单位见下方）","运行状态码","室外温度 (°C)","故障标志","限功率标志","启停过渡标志","偏航活动标志（0 为静止）","机舱方位角（与绝对风向同基准，°）","有功限值指令（kW，可选）"};
+    "桨距角 (°)","绝对风向 (°)","对风角度 (°)","转矩（单位见下方）","运行状态码","室外温度 (°C)","故障标志","限功率标志","启停过渡标志","偏航活动标志（0 为静止）","机舱方位角（°，M56可选）","有功限值指令（kW，M56可选）"};
   return names;
 }
 inline QString num(double x){return std::isfinite(x)?QString::number(x,'g',12):QString();}
@@ -353,7 +353,10 @@ class Panel : public QWidget
     std::array<QComboBox*,NRoles> selectors;
     for(int i=0;i<NRoles;++i){
       auto* label=new QTableWidgetItem(roles()[i]);label->setToolTip(roles()[i]);label->setFlags(Qt::ItemIsEnabled);
-      if(resolve(i,names,aliases).isEmpty())label->setForeground(QColor("#d64545"));mapping->setItem(i,0,label);
+      const auto requiredRoles=kind->currentIndex()<NKind?required(kind->currentIndex(),parameters()):std::vector<int>{};
+      const bool requiredHere=kind->currentIndex()==M56?(i==Wind||i==Power||i==Yaw):std::find(requiredRoles.begin(),requiredRoles.end(),i)!=requiredRoles.end();
+      if(resolve(i,names,aliases).isEmpty()&&requiredHere)label->setForeground(QColor("#d64545"));
+      if(i==NacelleHeading||i==PowerLimitKW)label->setToolTip(i==NacelleHeading?"M56 可选：已有对风角时留空。缺少时与同基准绝对风向相减。":"M56 可选：允许输出的功率值，单位 kW；不能填 0/1 限功率状态。");mapping->setItem(i,0,label);
       auto* combo=new QComboBox;combo->setEditable(true);combo->addItems(names);
       combo->completer()->setFilterMode(Qt::MatchContains);combo->setInsertPolicy(QComboBox::NoInsert);
       combo->setEditText(config.value("role"+QString::number(i)).toString(defaults()[i]));
@@ -402,8 +405,24 @@ class Panel : public QWidget
     auto* state=new QCheckBox(QStringLiteral("仅保留正常运行状态"));state->setChecked(config.value("filterState").toBool());f->addRow(state);
     auto* nonnegative=new QCheckBox(QStringLiteral("M33 / M34 拟合输出下限为 0（保留原始散点）"));
     nonnegative->setChecked(config.value("torqueNonnegative").toBool(true));f->addRow(nonnegative);
-    auto* flags=new QCheckBox(QStringLiteral("性能曲线排除故障、限功率和启停标志（0 为正常）"));
+    auto* flags=new QCheckBox(QStringLiteral("分析数据排除故障、限功率和启停记录"));
     flags->setChecked(config.value("rejectFlags").toBool(true));f->addRow(flags);
+    auto* m56Filters=new QGroupBox("运行筛选（与机组页共用）");auto* filterLayout=new QVBoxLayout(m56Filters);
+    auto* m56Flags=new QCheckBox(flags->text());m56Flags->setChecked(flags->isChecked());filterLayout->addWidget(m56Flags);
+    connect(m56Flags,&QCheckBox::toggled,flags,&QCheckBox::setChecked);connect(flags,&QCheckBox::toggled,m56Flags,&QCheckBox::setChecked);
+    auto* m56State=new QCheckBox(state->text());m56State->setChecked(state->isChecked());filterLayout->addWidget(m56State);
+    connect(m56State,&QCheckBox::toggled,state,&QCheckBox::setChecked);connect(state,&QCheckBox::toggled,m56State,&QCheckBox::setChecked);
+    auto* statusHint=new QLabel;statusHint->setWordWrap(true);filterLayout->addWidget(statusHint);
+    auto updateFilterHint=[=]{
+      QStringList lines;
+      for(int role:{int(FaultFlag),int(CurtailFlag),int(TransitionFlag),int(YawActiveFlag)})
+        lines<<roles()[role]+(selectors[role]->currentText().trimmed().isEmpty()?"：未关联":"："+selectors[role]->currentText());
+      lines<<"正常运行状态码在机组页设置；标志正常值按厂家点表核对。剔除数量见分析结果→数据质量。";
+      statusHint->setText(lines.join("\n"));
+    };
+    for(int role:{int(FaultFlag),int(CurtailFlag),int(TransitionFlag),int(YawActiveFlag)})
+      connect(selectors[role],&QComboBox::currentTextChanged,&d,[=](const QString&){updateFilterHint();});
+    updateFilterHint();yawSettings->layout()->addWidget(m56Filters);
     auto* gen=new QCheckBox(QStringLiteral("M21 / M35 使用发电机转速"));gen->setChecked(config.value("generator").toBool());f->addRow(gen);
     auto* abs=new QCheckBox(QStringLiteral("M23 使用对风偏差绝对值"));abs->setChecked(config.value("absoluteYaw").toBool(true));f->addRow(abs);
     auto* sectors=new QComboBox;sectors->addItems({"16","24"});sectors->setCurrentText(QString::number(config.value("sectors").toInt(16)));f->addRow(QStringLiteral("风玫瑰扇区"),sectors);
@@ -723,7 +742,7 @@ class Panel : public QWidget
   }
   QVector<QStringList> yawMetadata() const
   {
-    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.31"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
+    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.32"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
       {"残差显示单位",yawUnit->currentText()},{"配对指标单位","kW"},{"风速段",yawWind->currentText()}};
     if(!yawActive)return rows;
     const auto& r=*yawActive;const auto& c=r.config;
@@ -731,6 +750,9 @@ class Panel : public QWidget
     rows.append({"角度来源",r.derivedAngle?"来流绝对风向减机舱方位（同基准）":"直接读取有符号对风角，正方向以测点定义为准"});
     rows.append({"最大匹配时差（功率／角度，s）",num(r.maxPowerLag)+" / "+num(r.maxAngleLag)});
     rows.append({"达到降额功率指令的剔除数",QString::number(qulonglong(r.setpointLimited))});
+    rows.append({"稳态识别",c.steady?"已启用：60秒窗口，保留至少45秒覆盖；风速SD≤0.5m/s，桨距SD≤1°，转速及功率相对SD≤5%":"未启用"});
+    rows.append({"峰值分析排除的非稳态记录",QString::number(qulonglong(r.unstable))});
+    rows.append({"其中缺少桨距或转速",QString::number(qulonglong(r.steadyMissing))});
     rows.append({"配对方式",c.mirror?"镜像配对":"非对称区间比较"});
     rows.append({"数据起始时间",std::isfinite(r.first)?QDateTime::fromSecsSinceEpoch(qint64(r.first)).toString(Qt::ISODate):QString()});
     rows.append({"数据结束时间",std::isfinite(r.last)?QDateTime::fromSecsSinceEpoch(qint64(r.last)).toString(Qt::ISODate):QString()});
