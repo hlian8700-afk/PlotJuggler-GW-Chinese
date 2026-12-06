@@ -227,7 +227,7 @@ jobs:
       - name: Package portable x64 build
         shell: pwsh
         run: |
-          Compress-Archive -Path "$env:GITHUB_WORKSPACE\stage\*" -DestinationPath "$env:GITHUB_WORKSPACE\BladeScope-3.17.0.28-win64-portable.zip" -Force
+          Compress-Archive -Path "$env:GITHUB_WORKSPACE\stage\*" -DestinationPath "$env:GITHUB_WORKSPACE\BladeScope-3.17.0.29-win64-portable.zip" -Force
 
       - name: Build Windows EXE installer
         shell: pwsh
@@ -238,14 +238,14 @@ jobs:
           if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc "/DStageDir=$env:GITHUB_WORKSPACE\stage" "customization/installer/goldwind.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler failed." }
-          $setup = "customization/installer/BladeScope-3.17.0.28-win64-Setup.exe"
+          $setup = "customization/installer/BladeScope-3.17.0.29-win64-Setup.exe"
           if (!(Test-Path $setup)) { throw "Expected installer EXE not found." }
           Write-Host "Installer created: $setup"
 
       - name: Smoke test EXE installer and Chinese mapping
         shell: pwsh
         run: |
-          $setup = Join-Path $env:GITHUB_WORKSPACE "customization/installer/BladeScope-3.17.0.28-win64-Setup.exe"
+          $setup = Join-Path $env:GITHUB_WORKSPACE "customization/installer/BladeScope-3.17.0.29-win64-Setup.exe"
           $target = Join-Path $env:RUNNER_TEMP "BladeScope-SmokeTest"
           $proc = Start-Process -FilePath $setup -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$target") -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Installer failed with exit code $($proc.ExitCode)" }
@@ -313,10 +313,10 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event.repository.private && 'BladeScope-3.17.0.28-win64' || 'BladeScope-3.17.0.28-win64-demo' }}
+          name: ${{ github.event.repository.private && 'BladeScope-3.17.0.29-win64' || 'BladeScope-3.17.0.29-win64-demo' }}
           path: |
-            BladeScope-3.17.0.28-win64-portable.zip
-            customization/installer/BladeScope-3.17.0.28-win64-Setup.exe
+            BladeScope-3.17.0.29-win64-portable.zip
+            customization/installer/BladeScope-3.17.0.29-win64-Setup.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -326,20 +326,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $versionTag = "v3.17.0.28-preview.1"
-          $portable = "BladeScope-3.17.0.28-win64-portable.zip"
-          $installer = "customization/installer/BladeScope-3.17.0.28-win64-Setup.exe"
-          $bundle = "BladeScope-3.17.0.28-win64.zip"
+          $versionTag = "v3.17.0.29-preview.1"
+          $portable = "BladeScope-3.17.0.29-win64-portable.zip"
+          $installer = "customization/installer/BladeScope-3.17.0.29-win64-Setup.exe"
+          $bundle = "BladeScope-3.17.0.29-win64.zip"
           Compress-Archive -LiteralPath $portable, $installer -DestinationPath $bundle -CompressionLevel NoCompression
           $notes = Join-Path $env:RUNNER_TEMP "bladescope-release-notes.md"
           @'
-          M56 分风速功率—偏航角分析预览，以3.17.0.27为基础。
+          M56 简化偏航曲线预览，以3.17.0.28为基础。
 
-          在M56新增第三视图：分风速分角度功率均值、共同日期与细风速匹配、局部二次拟合与有效候选峰值、按日期重采样区间和CSV导出。图例保持右上角；kW与额定功率百分比、视图与风速段切换复用计算结果。
-          机组页额定功率、切入／额定／切出风速须明确确认，按当前机组及运行模式使用，不按厂家写死。峰值估计仅使用额定以下、配置功率比例内的稳定时间块；缺测和无效点断开时间块，偏航活动后排除时间需启用并关联偏航信号。时间块均值按实际持续时间加权。
-          每个角度箱检查块数、有效时长、共同风速覆盖和剩余风速差。单侧、断档、平台、多峰、日期不足、分箱／时间块变化或移除单日后不稳定时不输出确定峰值，保留分箱观察及原因。重采样区间是当前数据和筛选条件下的区间，不涵盖风向标和机舱风速系统误差。
-          候选功率最优角不等同于风向标零偏或控制器补偿量；不自动下发补偿。未实现独立激光雷达校准、自动尾流识别或跨机组套用参数。原有残差、配对、四厂家导入和其他分析模块保留。公开测试只使用合成数据。
+          第三视图“分风速偏航曲线”仅保留分析风速范围、风速分组宽度、角度范围、角度分组宽度四项设置。范围读取当前机组切入/切出风速，可修改；请核对机组页参数。
+          去掉60秒稳定块、最大5秒间隔、最低3日期等出图前置条件。有效数据先按实际采样周期与至少1秒的时间桶归并，再按风速/角度绘制均值；不填补断档。少于3个有效时间桶的箱显示浅色点，缺箱断线。均值按占用时间桶等权，非连续信号插值。
+          至少五个连续充分角度箱且峰值有两侧支持时提供局部二次拟合参考；近额定平台、低功率、风速组差异过大、边界或多峰时只显示实际分箱。没有日期重采样区间，也不承诺校准精度或自动生成补偿角。
+          保留原功率残差、正负配对、四厂家导入和现有筛选。图表、结果表与CSV共用同一结果。安装验收新增单日10秒采样出图与已知2°偏移测试；公开仓库只使用合成样本。
           '@ | Set-Content -LiteralPath $notes -Encoding UTF8
-          gh release create $versionTag $installer $portable $bundle --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "BladeScope 3.17.0.28 M56 分风速偏航分析预览" --notes-file $notes --prerelease
+          gh release create $versionTag $installer $portable $bundle --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "BladeScope 3.17.0.29 M56 简化偏航曲线预览" --notes-file $notes --prerelease
           if ($LASTEXITCODE -ne 0) { throw "Release publication failed; existing releases are not overwritten" }
 

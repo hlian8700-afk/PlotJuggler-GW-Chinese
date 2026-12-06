@@ -9,7 +9,7 @@ namespace BladeYaw
 using namespace BladeFit;
 struct Config
 {
-  BladeYawPeak::Config peak;
+  BladeYawPeak::Config peak;bool simpleMode=false;
   double windLow=6,windHigh=9,windStep=1,angleLow=-20,angleHigh=20,angleStep=1;
   double baselineLow=-2,baselineHigh=2,minBaselinePower=100;
   double positiveLow=4,positiveHigh=8,negativeLow=-8,negativeHigh=-4,pairStep=1;
@@ -92,6 +92,11 @@ inline void validate(const Config& c,const Params& p)
 {
   BladeYawPeak::validate(c.peak);
   binCount(c.windLow,c.windHigh,c.windStep);binCount(c.angleLow,c.angleHigh,c.angleStep);
+  if(c.simpleMode){
+    if(c.windLow<0||c.angleLow< -180||c.angleHigh>=180||!std::isfinite(p.tolerance)||p.tolerance<0||p.end<p.start)
+      throw std::runtime_error("请检查风速／角度范围和时间匹配参数");
+    return;
+  }
   binCount(c.positiveLow,c.positiveHigh,c.pairStep,true);
   auto negative=negativeRange(c);binCount(negative.first,negative.second,c.pairStep,true);
   if(c.windLow<=0||c.angleLow< -180||c.angleHigh>=180||c.positiveLow<0||c.positiveHigh>=180||

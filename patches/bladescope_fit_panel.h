@@ -362,7 +362,7 @@ class Panel : public QWidget
     auto* parameterLayout=new QVBoxLayout(parameterPage);
     parameterLayout->addWidget(scroll);
     pages->addTab(parameterPage,QStringLiteral("机组与计算"));
-    auto* yawSettings=new BladeYawUI::Settings(config.value("m56_config").toObject());
+    auto* yawSettings=new BladeYawUI::Settings(config.value("m56_config").toObject(),nullptr,kind->currentIndex()==M56&&yawView->currentIndex()==2,parameters());
     pages->addTab(yawSettings,QStringLiteral("M56 对风分析"));
     if(kind->currentIndex()==M56)pages->setCurrentWidget(yawSettings);
     QMap<QString,QLineEdit*> fields;
@@ -580,7 +580,7 @@ class Panel : public QWidget
         }
       } catch(const std::exception& ex) { invalid(QString::fromUtf8(ex.what())); return; }
       if(kind->currentIndex()==M56){
-        auto pending=parameters();pending.reference.clear();
+        auto pending=parameters();pending.rated=next.value("rated").toDouble(pending.rated);pending.cutIn=next.value("cutIn").toDouble(pending.cutIn);pending.ratedWind=next.value("ratedWind").toDouble(pending.ratedWind);pending.cutOut=next.value("cutOut").toDouble(pending.cutOut);pending.reference.clear();
         for(const auto& value:next.value("reference").toArray()){
           const auto pair=value.toArray();pending.reference.push_back({pair[0].toDouble(),pair[1].toDouble()});}
         try{BladeYaw::validate(BladeYawUI::config(yawSettings->values()),pending);}
@@ -693,7 +693,7 @@ class Panel : public QWidget
   }
   QVector<QStringList> yawMetadata() const
   {
-    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.28"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
+    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.29"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
       {"残差显示单位",yawUnit->currentText()},{"配对指标单位","kW"},{"风速段",yawWind->currentText()}};
     if(!yawActive)return rows;
     const auto& r=*yawActive;const auto& c=r.config;
@@ -724,47 +724,49 @@ class Panel : public QWidget
   void renderYawPeak()
   {
     const auto& r=*yawActive;const auto& peak=r.peak;const auto& c=r.config;
-    const int band=yawWind->currentData().toInt();const bool pct=yawUnit->currentIndex()==1;
+    const int band=yawWind->currentData().toInt();bool pct=yawUnit->currentIndex()==1;
+    if(pct&&!(r.filters.rated>0)){QSignalBlocker block(yawUnit);yawUnit->setCurrentIndex(0);pct=false;}
     const double factor=pct?100./r.filters.rated:1.;
     yawQualityRows=yawMetadata();
-    yawQualityRows.append({"峰值分析结论",QString::fromStdString(peak.outcome)});
-    yawQualityRows.append({"稳定时间块",QString::number(qulonglong(peak.stableBlocks))});
-    yawQualityRows.append({"时间不足／断档块",QString::number(qulonglong(peak.shortBlocks))});
-    yawQualityRows.append({"波动超限块",QString::number(qulonglong(peak.unstableBlocks))});
-    yawQualityRows.append({"运行范围或偏航稳定期外块",QString::number(qulonglong(peak.outside))});
-    yawQualityRows.append({"额定以上／功率比例范围外的仅展示稳定块",QString::number(qulonglong(peak.displayOnlyBlocks))});
-    yawQualityRows.append({"实际运行风速交集 m/s",num(peak.low)+"～"+num(peak.high)});
-    yawQualityRows.append({"估计范围","仅机组额定以下，功率比例范围内稳定样本；平台区不估计峰值"});
-    yawQualityRows.append({"统计区间","按完整日期重采样的条件性95%区间，未覆盖传感器系统误差"});
-    yawPeakRows={{"风速 (m/s)","稳定块数","有效时长 s","日期数","共同风速覆盖率","剩余风速差 m/s","候选角度 °","有效峰值功率 kW","区间下限 °","区间上限 °","分箱／时间块敏感性 °","状态"}};
-    yawPeakBinRows={{"风速 (m/s)","角度箱 (°)","实际平均角度 °","稳定块数","有效时长 s","原始块功率SD kW","平均风速 m/s","功率 kW","共同风速覆盖率","匹配块数","匹配时长 s","状态"}};
+    yawQualityRows.append({"曲线状态",QString::fromStdString(peak.outcome)});
+    yawQualityRows.append({"用于分箱的原始记录",QString::number(qulonglong(peak.used))});
+    yawQualityRows.append({"有效时间桶",QString::number(qulonglong(peak.timeBuckets))});
+    yawQualityRows.append({"检测采样间隔 s",num(peak.cadence)});
+    yawQualityRows.append({"时间归并间隔 s",num(peak.quantum)});
+    yawQualityRows.append({"记录间断档（不补点）",QString::number(qulonglong(peak.gaps))});
+    yawQualityRows.append({"重复或非递增时间记录",QString::number(qulonglong(peak.duplicateTimes))});
+    yawQualityRows.append({"当前机组运行范围外交集记录",QString::number(qulonglong(peak.outside))});
+    yawQualityRows.append({"实际分析风速范围 m/s",num(peak.low)+"～"+num(peak.high)});
+    yawQualityRows.append({"解释","按有效时间桶等权平均；浅色点少于3个时间桶。拟合是描述性参考，无校准或统计显著性承诺。"});
+    yawPeakRows={{"风速 (m/s)","原始记录","有效时间桶","日期数","候选角度 °","拟合峰值功率 kW","提示"}};
+    yawPeakBinRows={{"风速 (m/s)","角度段 (°)","平均角度 °","原始记录","有效时间桶","平均风速 m/s","平均功率 kW","功率SD kW","提示"}};
     plot->qwtPlot()->setAxisTitle(QwtPlot::xBottom,"带符号对风角度 (°)");
     plot->qwtPlot()->setAxisTitle(QwtPlot::yLeft,pct?"平均功率／额定功率 (%)":"平均功率 (kW)");
-    for(const auto& b:peak.bands){
-      if(band>=0&&b.index!=band)continue;
-      const auto wind=BladeYawUI::range(b.low,b.high);auto value=[](double x){return std::isfinite(x)?num(x):QString();};
-      yawPeakRows.append({wind,QString::number(qulonglong(b.blocks)),num(b.duration),QString::number(qulonglong(b.groups)),num(b.coverage),value(b.windMismatch),
-        b.valid?value(b.peak):QString(),b.valid?value(b.peakPower):QString(),b.valid?value(b.ciLow):QString(),b.valid?value(b.ciHigh):QString(),value(b.sensitivity),QString::fromStdString(b.reason)});
-      const auto color=QColor::fromHsv((b.index*67+28)%360,180,180);Points segment;int previous=-2,part=0;
-      auto flush=[&]{if(segment.empty())return;layer("分箱均值 "+wind+QString(" m/s #%1").arg(++part),segment,1,color,QwtPlotCurve::Lines,false,1);segment.clear();};
-      for(const auto& a:b.bins){
-        const double lo=c.angleLow+a.index*c.angleStep,hi=std::min(c.angleHigh,lo+c.angleStep);
-        yawPeakBinRows.append({wind,BladeYawUI::range(lo,hi),num(a.angle),QString::number(qulonglong(a.blocks)),num(a.duration),num(a.sd),num(a.wind),num(a.power),num(a.coverage),QString::number(qulonglong(a.matchedBlocks)),num(a.matchedDuration),a.matched?"共同风速匹配":"原始分箱，仅供观察"});
-        if(!a.matched){flush();previous=-2;continue;}if(a.index!=previous+1)flush();previous=a.index;segment.push_back({a.angle,a.power*factor});
+    for(const auto& b:peak.bands){if(band>=0&&b.index!=band)continue;
+      const auto wind=BladeYawUI::range(b.low,b.high);
+      yawPeakRows.append({wind,QString::number(qulonglong(b.samples)),QString::number(qulonglong(b.blocks)),QString::number(qulonglong(b.groups)),
+        b.valid?num(b.peak):QString(),b.valid?num(b.peakPower):QString(),QString::fromStdString(b.reason)});
+      const auto color=QColor::fromHsv((b.index*67+28)%360,180,180);Points segment,dots,sparse;int previous=-2,part=0;
+      auto flush=[&]{if(segment.empty())return;layer(wind+QString(" m/s #%1").arg(++part),segment,1,color,QwtPlotCurve::Lines,false,1);if(part>1&&!layers.empty())layers.back().first->setItemAttribute(QwtPlotItem::Legend,false);segment.clear();};
+      for(const auto& a:b.bins){const double lo=c.angleLow+a.index*c.angleStep,hi=std::min(c.angleHigh,lo+c.angleStep);
+        yawPeakBinRows.append({wind,BladeYawUI::range(lo,hi),num(a.angle),QString::number(qulonglong(a.samples)),QString::number(qulonglong(a.blocks)),num(a.wind),num(a.power),num(a.sd),a.blocks<3?"样本较少，仅供观察":"分箱均值"});
+        if(a.index!=previous+1||a.blocks<3)flush();
+        if(a.blocks>=3){segment.push_back({a.angle,a.power*factor});dots.push_back({a.angle,a.power*factor});previous=a.index;}
+        else{sparse.push_back({a.angle,a.power*factor});previous=-2;}
       }flush();
-      Points dots;for(const auto& a:b.bins)dots.push_back({a.angle,a.power*factor});
       layer("分箱点 "+wind+" m/s",dots,1,color,QwtPlotCurve::Dots,false,1);
+      if(part&&!dots.empty())layers.back().first->setItemAttribute(QwtPlotItem::Legend,false);
+      layer("少样本 "+wind+" m/s",sparse,1,color.lighter(170),QwtPlotCurve::Dots,false,1);
+      if((part||!dots.empty())&&!sparse.empty())layers.back().first->setItemAttribute(QwtPlotItem::Legend,false);
       if(b.valid){Points fitted=b.fitted;for(auto& pt:fitted)pt.y*=factor;
         layer("局部拟合 "+wind+" m/s",fitted,3,color,QwtPlotCurve::Lines,false,1);
-        layer("候选峰值 "+wind+" m/s",{{b.peak,b.peakPower*factor}},3,QColor("#222222"),QwtPlotCurve::Dots,false,1);
-        if(yawSpread->isChecked())layer("日期重采样95%区间 "+wind+" m/s",{{b.ciLow,b.peakPower*factor},{b.ciHigh,b.peakPower*factor}},3,QColor("#555555"),QwtPlotCurve::Lines,false,1);
-      }
+        layer("候选峰值 "+wind+" m/s",{{b.peak,b.peakPower*factor}},3,QColor("#222222"),QwtPlotCurve::Dots,false,1);}
     }
     fillYawTable(yawTable[3],yawPeakRows);fillYawTable(yawTable[4],yawPeakBinRows);fillYawTable(yawTable[2],yawQualityRows);
     if(peak.bands.empty()&&emptyHint){emptyHint->setText(QString::fromStdString(peak.outcome));emptyHint->show();}
     plot->zoomOut(false);plot->replot();
-    status->setText(QString("稳定块 %1；%2。%3%4") .arg(qulonglong(peak.stableBlocks)).arg(QString::fromStdString(peak.outcome))
-      .arg("候选角不是风向标零偏或控制补偿量；结果表可查看覆盖与拒绝原因。",dirty?"参数已修改，请重新获取数据。":""));
+    status->setText(QString("有效记录 %1，时间桶 %2；%3。%4").arg(qulonglong(peak.used)).arg(qulonglong(peak.timeBuckets))
+      .arg(QString::fromStdString(peak.outcome),dirty?"参数已修改，请重新获取数据":"浅色点表示样本较少；拟合角度只作参考"));
   }
   void renderYaw()
   {
@@ -774,7 +776,7 @@ class Panel : public QWidget
     clearPlot();if(emptyHint)emptyHint->hide();for(auto* curve:yawDiffCurves){curve->detach();delete curve;}yawDiffCurves.clear();
     yawDifference->removeAllCurves();yawDifferenceData.scatter_xy.clear();
     yawDifference->setVisible(pair);yawUnit->setEnabled(!pair);select->setEnabled(false);yawSpread->setEnabled(!pair);
-    yawSpread->setText(yawView->currentIndex()==2?"95%日期重采样区间":"±1 SD");
+    yawSpread->setVisible(yawView->currentIndex()!=2);yawSpread->setText("±1 SD");
     const auto aggregate=BladeYaw::aggregate(r,band);
     yawQualityRows=yawMetadata();
     yawQualityRows.append({"当前加权功率差 kW",aggregate.weight?num(aggregate.delta):QString()});
@@ -1293,8 +1295,8 @@ public:
       config[displayKind==M33?"m33OutputUnit":"m34OutputUnit"]=index;persist();render();
     });
     yawControls=new QWidget;auto* yawLine=new QHBoxLayout(yawControls);yawLine->setContentsMargins(0,0,0,0);
-    yawView=new QComboBox;yawView->setObjectName("m56View");yawView->addItems({"功率残差","正负角度配对","分风速功率—偏航角拟合"});yawLine->addWidget(yawView);
-    yawWind=new QComboBox;yawWind->setObjectName("m56WindBand");yawWind->addItem("全部风速段",-1);yawLine->addWidget(yawWind);
+    yawView=new QComboBox;yawView->setObjectName("m56View");yawView->addItems({"功率残差","正负角度配对","分风速偏航曲线"});yawView->setMaximumWidth(210);yawView->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);yawView->setMinimumContentsLength(10);yawLine->addWidget(yawView);
+    yawWind=new QComboBox;yawWind->setObjectName("m56WindBand");yawWind->addItem("全部风速段",-1);yawWind->setMaximumWidth(150);yawLine->addWidget(yawWind);
     yawUnit=new QComboBox;yawUnit->setObjectName("m56Unit");yawUnit->addItems({"kW","%"});yawLine->addWidget(yawUnit);
     yawSpread=new QCheckBox("±1 SD");yawSpread->setToolTip("样本离散度，最多绘制1000箱；全量统计见结果表");yawLine->addWidget(yawSpread);
     auto* yawExport=new QToolButton;yawExport->setText("导出");yawExport->setPopupMode(QToolButton::InstantPopup);

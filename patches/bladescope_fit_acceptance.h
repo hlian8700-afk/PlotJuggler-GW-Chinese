@@ -55,16 +55,16 @@ inline void verifyTorqueProjection(QWidget* window,const QString& output,std::fu
 inline void verifyYawPeak(QWidget* window,const QString& output,std::function<void(QString)> fail)
 {
   auto data=std::make_shared<PJ::PlotDataMapRef>();
-  for(int d=1;d<=4;++d){double t=d*86400.;
-    for(int angle=-20;angle<=20;angle+=2)for(int j=0;j<12;++j)for(int n=0;n<60;++n){
-      data->addNumeric("peak_wind")->second.pushBack({t,7.15});
-      data->addNumeric("peak_angle")->second.pushBack({t,angle+.1});
-      data->addNumeric("peak_power")->second.pushBack({t,3000-2*std::pow(angle+.1-2,2)});++t;}}
+  double t=86400.;
+  for(int angle=-20;angle<=20;angle+=2)for(int n=0;n<6;++n){
+    data->addNumeric("peak_wind")->second.pushBack({t,7.15});
+    data->addNumeric("peak_angle")->second.pushBack({t,angle+.1});
+    data->addNumeric("peak_power")->second.pushBack({t,3000-2*std::pow(angle+.1-2,2)});t+=10;}
   QSettings saved;const auto key=QStringLiteral("BladeScope/curveAnalysis");const auto previous=saved.value(key);const bool existed=saved.contains(key);
   QJsonObject cfg{{"role0","peak_wind"},{"role1","peak_power"},{"role6","peak_angle"},
     {"rated",6000},{"cutIn",3},{"ratedWind",12},{"cutOut",25},{"rejectFlags",false},
     {"m56_config",QJsonObject{{"windLow",7},{"windHigh",8},{"windStep",1},{"angleHigh",21},{"angleStep",2},
-      {"minSamples",2},{"peakMachineConfirmed",true},{"peak_minDuration",100},{"peak_bootstrap",20}}}};
+      {"minSamples",2},{"simpleBins",true}}}};
   saved.setValue(key,QJsonDocument(cfg).toJson());auto* panel=new Panel(*data,[]{},window);panel->resize(1200,750);panel->show();
   if(existed)saved.setValue(key,previous);else saved.remove(key);
   panel->findChild<QComboBox*>("bladeFitKind")->setCurrentIndex(M56);panel->enter();
@@ -75,7 +75,7 @@ inline void verifyYawPeak(QWidget* window,const QString& output,std::function<vo
     timer->stop();auto* view=panel->findChild<QComboBox*>("m56View");auto* unit=panel->findChild<QComboBox*>("m56Unit");
     const int computations=panel->property("m56CoreComputations").toInt();view->setCurrentIndex(2);
     auto* table=panel->findChild<QTableWidget*>("m56Results3");auto* bins=panel->findChild<QTableWidget*>("m56Results4");
-    if(!table||!bins||table->rowCount()!=1||bins->rowCount()<5||std::abs(table->item(0,6)->text().toDouble()-2)>.01){fail("M56 peak table or known-offset recovery");return;}
+    if(!table||!bins||table->rowCount()!=1||bins->rowCount()<5||std::abs(table->item(0,4)->text().toDouble()-2)>.01){fail("M56 peak table or known-offset recovery");return;}
     auto* chart=panel->findChild<QwtPlot*>("bladeFitPlot");
     auto ordinate=[&]{for(auto* item:chart->itemList())if(auto* curve=dynamic_cast<QwtPlotCurve*>(item))
       if(curve->title().text().startsWith("局部拟合")&&curve->dataSize())return curve->sample(0).y();return -1.;};
