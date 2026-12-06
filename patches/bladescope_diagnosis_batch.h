@@ -37,7 +37,7 @@ inline void batchCancelled(const std::atomic_bool* cancel){if(BladeDiagnosis::tr
 inline std::optional<WaveWindow> readSharedBatchWindow(const BatchJob& job,const BatchOptions& options,const QSet<QString>& requested,const std::atomic_bool* cancel){
   auto p=BladeSource::probe(job.tr);if(!p.known)return {};packCheck(p.format!="goldwind-ofile","O_file是统计/事件记录，不能直接套用连续录波诊断规则；请在数据源结果区查看证据");
   auto vendor=QString::fromStdString(options.scope.vendor).trimmed();const auto lower=vendor.toLower();if(lower=="goldwind")vendor="金风";else if(lower=="mingyang")vendor="明阳";else if(lower=="envision")vendor="远景";else if(lower=="crrc")vendor="中车";packCheck(vendor==p.vendor,"批量声明厂家与识别厂家不同，未混用规则");
-  BladeSource::Options config;config.all=false;config.confirmed=true;config.utcOffset=options.time.utcOffsetSeconds;config.maxPoints=8000000;
+  BladeSource::Options config;config.all=false;config.confirmed=true;config.utcOffset=options.time.utcOffsetSeconds;config.numericMilliseconds=options.time.numericMilliseconds;config.maxPoints=8000000;
   if(p.format=="goldwind-buffersave"){
     auto* app=QCoreApplication::instance();const auto profile=app?QJsonDocument::fromJson(app->property("bladeScopeSources").toByteArray()).object().value(p.path).toObject():QJsonObject{};packCheck(profile["size"].toDouble()==QFileInfo(p.path).size()&&profile["modified"].toString()==QFileInfo(p.path).lastModified().toString(Qt::ISODateWithMs),"buffersave请先在主界面确认该文件的采样单位、周期与零点，文件变化后需重新确认");const auto o=profile["options"].toObject();config.timing.unit=static_cast<BladeBufferSave::Timing::Unit>(o["unit"].toInt());config.timing.periodMs=o["period_ms"].toDouble();config.timing.zeroUtc=o["zero"].toDouble();config.timing.confirmed=true;
   }

@@ -1,0 +1,3 @@
+#include "bladescope_source_adapter.h"
+#include <cassert>
+int main(int argc,char** argv){QApplication app(argc,argv);BladeSource::Result r;r.source.path="synthetic.csv";r.source.vendor="远景";r.source.format="envision-dual";BladeSource::Series s;s.column={"speed","speed",QString::fromUtf8("转速"),"rpm","recording",1};s.points={{0,1},{1,std::numeric_limits<double>::quiet_NaN()},{2,3}};s.valid=2;s.missing=1;r.series["speed"]=s;BladeSourceUI::registerResult(r);auto data=BladeSourceUI::numericData(r);assert(data.numeric.size()==1);auto& series=data.numeric.begin()->second;assert(series.size()==2&&series.at(0).x==0&&series.at(1).x==2);assert(qApp->property("bladeScopeSourceBreaks").toMap().value(BladeSource::id(r.source,"speed")).toList().size()==1);}

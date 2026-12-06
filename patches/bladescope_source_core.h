@@ -16,7 +16,7 @@ inline Settings settings(){QSettings s;Settings x;x.vendor=s.value("BladeScope/s
 inline void saveSettings(const Settings& x){check(vendors().contains(x.vendor)&&std::abs(x.utcOffset)<=14*3600,"数据源设置无效");QSettings s;s.setValue("BladeScope/source/vendor",x.vendor);s.setValue("BladeScope/source/utcOffset",x.utcOffset);}
 struct Column {QString key,raw,cn,unit,kind="recording";int index=-1;};
 struct Probe {QString path,format,vendor,codec="UTF-8";QStringList headers;QVector<Column> columns;QMap<QString,QStringList> tableHeaders;QMap<QString,QString> metadata;QDate date;int skip=0;bool known=false;};
-struct Options {int utcOffset=28800;QDate date;QSet<QString> selected;bool all=true,confirmed=false,validOnly=false;BladeBufferSave::Timing timing;int maxPoints=30000000;double from=-std::numeric_limits<double>::infinity(),until=std::numeric_limits<double>::infinity();bool boundaries=false;};
+struct Options {int utcOffset=28800;QDate date;QSet<QString> selected;bool all=true,confirmed=false,validOnly=false;BladeBufferSave::Timing timing;int maxPoints=30000000;double from=-std::numeric_limits<double>::infinity(),until=std::numeric_limits<double>::infinity();bool boundaries=false,numericMilliseconds=false;};
 struct Point {double t=0,y=0;};
 struct Series {Column column;QVector<Point> points;quint64 valid=0,missing=0,duplicates=0;double minStep=std::numeric_limits<double>::infinity(),maxStep=0;};
 struct Event {double time=0;QString kind,name,state,raw;qint64 row=0;int atom=0;};
@@ -49,6 +49,9 @@ inline Probe probe(QString path){
   if(!p.columns.isEmpty()){p.format="goldwind-sqlite";p.vendor="金风";p.known=true;}return p;
  }
  p.codec=encoding(f);Rows rows(path,p.codec);QString first=rows.raw();
+ if(first.startsWith("#BladeScopeSource,")){
+  const auto marker=cells(first);check(marker.size()>=5&&vendors().contains(marker[1]),"BladeScope导出标记无效");p.vendor=marker[1];p.format="bladescope-export";p.metadata["original_format"]=marker[2];p.metadata["stream"]=marker[4];auto a=rows.next(),b=rows.next();check(a.size()==b.size()&&a.size()>1,"导出文件双表头不一致");p.headers=marker[3]=="cn-first"?b:a;auto cn=marker[3]=="cn-first"?a:b;p.skip=3;p.known=true;addColumns(p,p.headers,cn,0,p.headers.size());if(marker[2]=="goldwind-ofile"){for(auto& c:p.columns)c.kind=marker[4]=="M"?"statistic":"snapshot";}return p;
+ }
  if(first.contains("buffersave version",Qt::CaseInsensitive)){
   check(f.seek(0),"无法重置文件");auto h=BladeBufferSave::header(f);check(h.recognized,"buffersave缺少#Time表头");p.format="goldwind-buffersave";p.vendor="金风";p.headers=h.fields;p.metadata["ActiveTime"]=h.activeTime;p.known=true;addColumns(p,h.fields,{},0,h.fields.size());return p;
  }
@@ -73,6 +76,7 @@ inline Probe probe(QString path){
 }
 inline double time(QString text,const Options& options,bool clock=false){
  text=text.trimmed();QDateTime dt;if(clock){check(options.date.isValid(),"O_file需要确认日期");QTime tm=QTime::fromString(text,"HH:mm:ss.zzz");if(!tm.isValid())tm=QTime::fromString(text,"HH:mm:ss");check(tm.isValid(),"日内时间格式无效");dt=QDateTime(options.date,tm,Qt::UTC);return dt.toMSecsSinceEpoch()/1000.-options.utcOffset;}
+ bool numeric=false;const double raw=text.toDouble(&numeric);if(numeric){check(std::isfinite(raw),"数字时间不是有限值");return options.numericMilliseconds?raw/1000.:raw;}
  for(const auto& format:QStringList{"yyyy-MM-dd-HH:mm:ss.zzz","yyyy-MM-dd HH:mm:ss.zzz","yyyy-MM-dd HH:mm:ss"}){dt=QDateTime::fromString(text,format);if(dt.isValid()){dt.setTimeSpec(Qt::UTC);return dt.toMSecsSinceEpoch()/1000.-options.utcOffset;}}
  dt=QDateTime::fromString(text,Qt::ISODateWithMs);if(!dt.isValid())dt=QDateTime::fromString(text,Qt::ISODate);check(dt.isValid(),"无法识别时间："+text.left(80));if(!text.endsWith('Z',Qt::CaseInsensitive)&&!QRegularExpression("[+-]\\d{2}:?\\d{2}$").match(text).hasMatch()){dt.setTimeSpec(Qt::UTC);return dt.toMSecsSinceEpoch()/1000.-options.utcOffset;}return dt.toMSecsSinceEpoch()/1000.;
 }
