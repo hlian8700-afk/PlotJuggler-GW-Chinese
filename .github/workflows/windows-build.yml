@@ -124,7 +124,12 @@ jobs:
           cmake -S upstream -B build -A x64 -DQt5_DIR="$env:Qt5_DIR" -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_Python=TRUE
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target plotjuggler --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw "Application compilation failed; plugin build skipped" }
+          cmake --build build --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw "Plugin compilation failed" }
 
       - name: Install
         run: cmake --install build --config Release --prefix "$env:GITHUB_WORKSPACE\stage"

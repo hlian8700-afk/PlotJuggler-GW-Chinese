@@ -2788,9 +2788,9 @@ Update-BladeThemeSource "plotjuggler_app/mainwindow.cpp" @(
         BladeSourceUI::showResult(this,result,[this,result](const BladeSource::Event& event){
           bool focused=false;forEachWidget([&](PlotWidget* plot){
             bool sameSource=false;for(const auto& curve:plot->curveList())sameSource|=BladeSourceLabels::info(QString::fromStdString(curve.src_name)).value("source").toString()==result->source.path;if(!sameSource)return;focused=true;
-            const double eventX=event.time-plot->timeOffset();
-            for(auto* item:plot->qwtPlot()->itemList(QwtPlotItem::Rtti_PlotMarker))if(item->title().text()=="BladeSourceEventFocus"){item->detach();delete item;}
-            auto* marker=new QwtPlotMarker;marker->setTitle("BladeSourceEventFocus");marker->setLineStyle(QwtPlotMarker::VLine);marker->setLinePen(QPen(Qt::darkRed,1,Qt::DashLine));marker->setXValue(eventX);marker->setLabel(QwtText(event.name+" "+event.state));marker->attach(plot->qwtPlot());
+            const double eventX=event.time-plot->timeOffset();auto* canvas=plot->findChild<QwtPlot*>();if(!canvas)return;
+            for(auto* item:canvas->itemList(QwtPlotItem::Rtti_PlotMarker))if(item->title().text()=="BladeSourceEventFocus"){item->detach();delete item;}
+            auto* marker=new QwtPlotMarker;marker->setTitle("BladeSourceEventFocus");marker->setLineStyle(QwtPlotMarker::VLine);marker->setLinePen(QPen(Qt::darkRed,1,Qt::DashLine));marker->setXValue(eventX);marker->setLabel(QwtText(event.name+" "+event.state));marker->attach(canvas);
             auto bounds=plot->currentBoundingRect();bounds.setLeft(eventX-900);bounds.setRight(eventX+900);plot->setZoomRectangle(bounds,false);plot->replot();
           });if(!focused)QMessageBox::information(this,QStringLiteral("事件定位"),QStringLiteral("当前没有绘制该文件的数值测点。请先选择该文件的统计主值或事件快照作图；未将事件关联到其他机组/文件的曲线上。"));
         });
