@@ -1,5 +1,6 @@
 #pragma once
 #include "bladescope_fit_panel.h"
+#include "bladescope_curve_library_test.h"
 #include "bladescope_diagnosis_panel.h"
 #include "bladescope_label_xlsx.h"
 #include "bladescope_sqlite_recording.h"
@@ -54,6 +55,7 @@ inline void verifyTorqueProjection(QWidget* window,const QString& output,std::fu
 
 inline void verifyPitch(QWidget* window,const QString& output,std::function<void(QString)> fail)
 {
+  try{verifyCurveLibrary();}catch(const std::exception& e){fail(QString::fromUtf8(e.what()));return;}
   auto channels=std::make_shared<BladeFit::Channels>();
   for(int i=0;i<180;++i){
     (*channels)[Wind].push_back({double(i),7.05});(*channels)[Power].push_back({double(i),3000});

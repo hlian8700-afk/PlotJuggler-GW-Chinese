@@ -13,6 +13,7 @@
 #include <QTimeZone>
 #include "bladescope_yaw_ui.h"
 #include "bladescope_pitch_panel.h"
+#include "bladescope_curve_library_ui.h"
 #include "bladescope_ui_shared.h"
 #include "qwt_legend.h"
 #include "qwt_plot_marker.h"
@@ -503,9 +504,10 @@ class Panel : public QWidget
     auto* theoryPage=new QWidget;
     auto* theoryLayout=new QVBoxLayout(theoryPage);
     auto* curveActions=new QHBoxLayout;
-    auto* importCurve=new QPushButton(QStringLiteral("导入标准功率曲线 XLSX"));
+    auto* importCurve=new QPushButton(QStringLiteral("导入旧版单曲线 XLSX"));
     auto* exportCurve=new QPushButton(QStringLiteral("导出标准功率曲线 XLSX"));
     auto* curveModel=new QLabel;
+    importCurve->setToolTip("兼容原有单曲线模板；多机型表请使用上方导入/更新曲线库");
     curveActions->addWidget(importCurve);curveActions->addWidget(exportCurve);curveActions->addStretch();
     theoryLayout->addLayout(curveActions);theoryLayout->addWidget(curveModel);
     auto* theory=new QPlainTextEdit;
@@ -554,13 +556,25 @@ class Panel : public QWidget
       }
       return sheet;
     };
+    QJsonObject selectedCurve=config.value("referenceSelection").toObject();
+    auto* curveLibrary=new BladeCurves::Picker([&](QJsonObject entry){
+      selectedCurve=entry;
+      CurveSheet chosen{{QStringList{"机型",entry["model"].toString()},QStringList{"厂家",entry["vendor"].toString()},
+        QStringList{"来源",entry["source"].toString(),entry["status"].toString()},QStringList{"说明",entry["notes"].toString()},QStringList{"Wind(m/s)","Power (kW)"}},4,0,1};
+      for(const auto& point:entry["points"].toArray()){const auto pair=point.toArray();chosen.rows.append(QStringList{QString::number(pair[0].toDouble(),'g',17),QString::number(pair[1].toDouble(),'g',17)});}
+      workbook=chosen;theory->setPlainText(editText(entry["points"].toArray()));showMetadata();
+      curveModel->setText(entry["vendor"].toString()+" / "+entry["model"].toString()+" / "+entry["hash"].toString().left(8)+"\n"+entry["status"].toString());
+    },theoryPage);
+    theoryLayout->insertWidget(0,curveLibrary);
+    theory->setMaximumHeight(140);
+    if(!selectedCurve.isEmpty())curveModel->setText("当前应用："+selectedCurve["model"].toString()+" / "+selectedCurve["hash"].toString().left(8));
     connect(importCurve,&QPushButton::clicked,&d,[&]{
       const auto path=QFileDialog::getOpenFileName(&d,QStringLiteral("导入标准功率曲线"),{},"Excel (*.xlsx)");
       if(path.isEmpty()) return;
       try {
         auto imported=readCurveSheet(path);
         const auto points=curvePoints(imported);
-        workbook=std::move(imported);
+        selectedCurve={};workbook=std::move(imported);
         theory->setPlainText(editText(points));
         showMetadata();
       } catch(const std::exception& ex) { QMessageBox::warning(&d,d.windowTitle(),QString::fromUtf8(ex.what())); }
@@ -621,6 +635,9 @@ class Panel : public QWidget
         try{BladeYaw::validate(BladeYawUI::config(yawSettings->values()),pending);}
         catch(const std::exception& e){invalid(QString::fromUtf8(e.what()));return;}
       }
+      if(!selectedCurve.isEmpty()&&selectedCurve["points"].toArray()==next["reference"].toArray())next["referenceSelection"]=selectedCurve;
+      else next.remove("referenceSelection");
+      try{curveLibrary->commit();}catch(const std::exception& ex){invalid(QString::fromUtf8(ex.what()));return;}
       if(keep->isChecked()){
         auto name=templateName->currentText().trimmed();if(name.isEmpty()){invalid(QStringLiteral("请输入模板名"));return;}
         library[name]=next;saved.setValue("BladeScope/fitTemplates",QJsonDocument(library).toJson(QJsonDocument::Compact));
@@ -747,7 +764,7 @@ class Panel : public QWidget
   }
   QVector<QStringList> yawMetadata() const
   {
-    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.35"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
+    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.36"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
       {"残差显示单位",yawUnit->currentText()},{"配对指标单位","kW"},{"风速段",yawWind->currentText()}};
     if(!yawActive)return rows;
     const auto& r=*yawActive;const auto& c=r.config;
@@ -1118,7 +1135,7 @@ class Panel : public QWidget
     if((k==M33||k==M34)&&!std::isfinite(displayFactor(p))){QSignalBlocker block(torqueOutput);torqueOutput->setCurrentIndex(k==M33?NewtonMetre:Percent);}
     const auto labels=displayAxes();
     plot->qwtPlot()->setAxisTitle(QwtPlot::xBottom,labels[0]);plot->qwtPlot()->setAxisTitle(QwtPlot::yLeft,labels[1]);
-    layer(k==M01&&p.reference.empty()?QStringLiteral("机组参数估算参考"):QStringLiteral("标准曲线参考"),r.reference,0,QColor("#a57bd5"));
+    layer(k==M01&&p.reference.empty()?QStringLiteral("机组参数估算参考"):current->analysisConfig.value("referenceSelection").toObject().isEmpty()?QStringLiteral("标准曲线参考"):QStringLiteral("标准参考 ")+current->analysisConfig.value("referenceSelection").toObject().value("model").toString(),r.reference,0,QColor("#a57bd5"));
     size_t markedCount = 0;
     Points means;
     for(auto& e:r.bins)means.push_back({e.second.x,e.second.y});

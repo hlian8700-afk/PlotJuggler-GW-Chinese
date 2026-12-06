@@ -58,7 +58,7 @@ inline QVector<QVector<QStringList>> readWorkbookRows(const QString& path, int c
         if (!cell.hasMatch()) { xml.skipCurrentElement(); continue; }
         int column=0;
         for(QChar letter:cell.captured(1)) column=26*column+letter.unicode()-'A'+1;
-        if(column>columnCount){xml.skipCurrentElement(); continue;}
+        if(column<1||column>16384||(columnCount>0&&column>columnCount)){xml.skipCurrentElement(); continue;}
         const auto type = xml.attributes().value("t").toString();
         QString text;
         while (!xml.atEnd()) {
@@ -72,8 +72,10 @@ inline QVector<QVector<QStringList>> readWorkbookRows(const QString& path, int c
           const int index = text.toInt(&ok);
           text = ok ? shared.value(index) : QString();
         }
+        if(columnCount==0){while(row.size()<column)row.append(QString());}
         row[column-1] = text.trimmed();
       }
+      while(!row.isEmpty()&&row.last().isEmpty())row.removeLast();
       rows.append(row);
     }
     if (!xml.hasError() && xml.atEnd() && !rows.isEmpty()) sheets.append(rows);
@@ -113,7 +115,8 @@ inline QByteArray writeCurveSheet(const CurveSheet& sheet)
     for (int c=0; c<row.size(); ++c) {
       if (row[c].isEmpty()) continue;
       xml.writeStartElement("c");
-      xml.writeAttribute("r", QString(QChar(ushort('A'+c)))+QString::number(r+1));
+      QString letters;for(int n=c+1;n;n=(n-1)/26)letters.prepend(QChar(ushort('A'+(n-1)%26)));
+      xml.writeAttribute("r", letters+QString::number(r+1));
       bool numeric = false;
       const double number = row[c].toDouble(&numeric);
       if (r>sheet.header && numeric && std::isfinite(number))
@@ -162,3 +165,4 @@ inline QJsonArray curvePoints(const CurveSheet& sheet)
   return points;
 }
 }
+
