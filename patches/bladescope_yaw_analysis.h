@@ -256,7 +256,7 @@ template<class Day> Result analyze(const Channels& channels,const Params& p,cons
     }
     std::set<size_t> keep{begin,end-1,low,high};r.display.insert(r.display.end(),keep.begin(),keep.end());
   }
-  r.peak=BladeYawPeak::analyze(r.samples,p,c.peak,c.windLow,c.windHigh,c.windStep,c.angleLow,c.angleHigh,c.angleStep,stop);
+  r.peak=BladeYawPeak::analyze(r.samples,p,c.peak,c.windLow,c.windHigh,c.windStep,c.angleLow,c.angleHigh,c.angleStep,stop,c.baselineLow,c.baselineHigh,c.minBaselinePower);
   return r;
 }
 }

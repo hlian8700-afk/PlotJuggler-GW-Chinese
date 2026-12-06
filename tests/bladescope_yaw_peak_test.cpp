@@ -28,6 +28,22 @@ int main(){
   auto g=analyze(gap,p,c,7,8,1,-20,21,2);assert(g.gaps==1&&g.timeBuckets==data.size());
   auto bound=p;bound.cutIn=8;assert(analyze(data,bound,c,7,8,1,-20,21,2).bands.empty());
   auto dup=data;dup.insert(dup.begin()+1,dup.front());assert(analyze(dup,p,c,7,8,1,-20,21,2).duplicateTimes==1);
+  // Reversed wind distributions produce raw differences but no matched angle effect.
+  Samples mixture;
+  for(int pass=0;pass<2;++pass)for(int a=-10;a<=10;a+=2)for(int w=0;w<2;++w)
+    for(int n=0;n<((a==4)==(w==1)?18:4);++n){
+      auto record=data.front();record.time=mixture.size()*10.;record.id.second=mixture.size();
+      record.angle=a+.1;record.wind=7.15+.5*w;record.power=2500+900*w;
+      mixture.push_back(record);
+    }
+  auto mix=analyze(mixture,p,c,7,8,1,-20,21,2).bands.at(0);
+  assert(!mix.valid&&std::abs(mix.bins[0].power-mix.bins[7].power)>400);
+  for(const auto& bin:mix.bins)assert(std::abs(bin.relative)<1e-8);
+  for(auto& record:mixture)record.power-=3*std::pow(record.angle-4,2);
+  auto verified=analyze(mixture,p,c,7,8,1,-20,21,2).bands.at(0);
+  assert(verified.valid&&verified.repeated&&std::abs(verified.peak-4)<1e-8);
+  auto nobase=analyze(mixture,p,c,7,8,1,-20,21,2,nullptr,30,32).bands.at(0);
+  assert(!nobase.valid&&!std::isfinite(nobase.bins.front().relative));
   std::atomic_bool stop{true};bool cancelled=false;try{analyze(data,p,c,7,8,1,-20,21,2,&stop);}catch(...){cancelled=true;}assert(cancelled);
   std::cout<<"M56 simple bins: 10s/one-day plotting, sparse/flat/rated/one-sided display, equal time buckets, gaps, bounds and cancellation passed\n";
 }

@@ -8,12 +8,14 @@ using namespace BladeFit;
 struct Config { double settleSeconds=60; }; // Legacy settling remains available to other M56 views.
 struct AngleBin {
   int index=0;double angle=0,power=0,wind=0,sd=0;
-  size_t samples=0,blocks=0; // Original records and occupied equal-time buckets.
+  size_t samples=0,blocks=0; double matched=missing(), relative=missing(), matchedWind=missing(), noise=0; // Original records and occupied equal-time buckets.
 };
 struct Band {
   int index=0;double low=0,high=0,peak=missing(),peakPower=missing(),windMismatch=missing();
   size_t samples=0,blocks=0,groups=0;bool valid=false;std::string reason;
   std::vector<AngleBin> bins;Points fitted;
+  double baseline=missing(),rSquared=missing(),timeCheck=missing(),cosinePeak=missing();
+  bool repeated=false;
 };
 struct Result {
   std::vector<Band> bands;size_t input=0,used=0,timeBuckets=0,outside=0,duplicateTimes=0,gaps=0;
@@ -28,19 +30,21 @@ inline int idx(double x,double lo,double hi,double step) {
 inline void fit(Band& band,const Params& p,double step) {
   band.reason="仅展示分箱趋势：角度覆盖或有效样本不足";
   std::vector<const AngleBin*> eligible;
-  for(const auto& bin:band.bins)if(bin.blocks>=3)eligible.push_back(&bin);
-  if(eligible.size()<5)return;
-  const auto top=std::max_element(eligible.begin(),eligible.end(),[](const auto* a,const auto* b){return a->power<b->power;});
+  for(const auto& bin:band.bins)if(bin.blocks>=3&&std::isfinite(bin.matched))eligible.push_back(&bin);
+  if(p.rated>0 && !band.bins.empty() && std::all_of(band.bins.begin(),band.bins.end(),[&](const AngleBin& b){return b.power>=.95*p.rated;})){
+    band.reason="功率接近额定平台，峰位不可分辨";return;}
+  if(eligible.size()<5){band.reason="共同风速覆盖或有效角度箱不足";return;}
+  const auto top=std::max_element(eligible.begin(),eligible.end(),[](const auto* a,const auto* b){return a->matched<b->matched;});
   const auto center=size_t(top-eligible.begin());
   if(center<2||center+2>=eligible.size()){band.reason="仅展示分箱趋势：最高功率位于观测边界";return;}
   Points local;double minWind=std::numeric_limits<double>::infinity(),maxWind=-minWind;
   for(size_t i=center-2;i<=center+2;++i){
     if(i>center-2&&eligible[i]->index!=eligible[i-1]->index+1){band.reason="仅展示分箱趋势：峰值附近存在缺箱";return;}
-    const auto& b=*eligible[i];local.push_back({b.angle,b.power});minWind=std::min(minWind,b.wind);maxWind=std::max(maxWind,b.wind);
+    const auto& b=*eligible[i];local.push_back({b.angle,b.matched});minWind=std::min(minWind,b.matchedWind);maxWind=std::max(maxWind,b.matchedWind);
   }
   band.windMismatch=maxWind-minWind;
   if(band.windMismatch>.2){band.reason="仅展示分箱趋势：角度组平均风速差超过0.2 m/s";return;}
-  const double topPower=(*top)->power;
+  const double topPower=(*top)->matched;
   if((p.ratedWind>0&&maxWind>=p.ratedWind)||(p.rated>0&&topPower>=.95*p.rated)){
     band.reason="功率平台／接近额定区，仅展示分箱趋势";return;}
   if(topPower<=0||(p.rated>0&&topPower<.05*p.rated)){band.reason="低功率区，仅展示分箱趋势";return;}
@@ -50,17 +54,57 @@ inline void fit(Band& band,const Params& p,double step) {
   const double peak=model.origin-model.scale*b/(2*a),power=model(peak);
   if(!std::isfinite(peak)||!std::isfinite(power)||power<=0||peak<=local[1].x||peak>=local[3].x){band.reason="峰值缺少两侧支持，仅展示分箱趋势";return;}
   const double gain=power-std::max(model(local.front().x),model(local.back().x));
-  if(gain/power<.001){band.reason="功率曲线过平，仅展示分箱趋势";return;}
+  double noise=0,mean=0,sse=0,total=0;
+  for(size_t i=center-2;i<=center+2;++i)noise=std::max(noise,eligible[i]->noise);
+  for(const auto& pt:local)mean+=pt.y/local.size();
+  for(const auto& pt:local){sse+=std::pow(model(pt.x)-pt.y,2);total+=std::pow(pt.y-mean,2);}
+  if(total>0)band.rSquared=1-sse/total;
+  if(gain<=std::max(.001*power,2*noise)){band.reason="功率曲线过平，仅展示分箱趋势";return;}
   for(size_t i=1;i+1<eligible.size();++i)
-    if(std::abs(int(i)-int(center))>2&&eligible[i]->power>=eligible[i-1]->power&&eligible[i]->power>=eligible[i+1]->power&&eligible[i]->power>=topPower-std::max(1.,.002*topPower)){
+    if(std::abs(int(i)-int(center))>2&&eligible[i]->matched>=eligible[i-1]->matched&&eligible[i]->matched>=eligible[i+1]->matched&&eligible[i]->matched>=topPower-std::max(1.,.002*topPower)){
       band.reason="存在多个相近峰值，仅展示分箱趋势";return;}
   band.valid=true;band.peak=peak;band.peakPower=power;
   band.fitted=sample(local.front().x,local.back().x,[&](double x){return model(x);});
-  band.reason="局部拟合参考；不是校准角或控制补偿量";
+  band.reason="局部候选角，待跨时段复核";
+}
+// Standardize each angle to the same near-zero wind distribution.
+using WindCells=std::map<int,Bin>;
+inline void standardize(AngleBin& out,const WindCells& cells,const WindCells& reference,double minimumPower){
+  size_t support=0;
+  for(const auto& entry:reference)if(entry.second.n>=3)support+=entry.second.n;
+  if(!support)return;
+  double power=0,wind=0,base=0,variance=0;
+  for(const auto& entry:reference){
+    if(entry.second.n<3)continue;
+    auto it=cells.find(entry.first);
+    if(it==cells.end()||it->second.n<3)return;
+    const double weight=double(entry.second.n)/support;
+    const Bin& cell=it->second;
+    power+=weight*cell.y;wind+=weight*cell.x;base+=weight*entry.second.y;
+    variance+=weight*weight*cell.sd()*cell.sd()/cell.n;
+  }
+  out.matched=power;out.matchedWind=wind;out.noise=std::sqrt(variance);
+  if(base>std::max(0.,minimumPower))out.relative=100*(power/base-1);
+}
+// Fixed-exponent sensitivity check over observed angles only.
+inline double cosineCheck(const Band& band,double step){
+  Points pts;
+  for(const auto& b:band.bins)if(std::isfinite(b.matched))pts.push_back({b.angle,b.matched});
+  if(pts.size()<7||band.peak-pts.front().x<8||pts.back().x-band.peak<8||pts.back().x-pts.front().x>=85)return missing();
+  double best=std::numeric_limits<double>::infinity(),angle=missing();
+  for(int i=1;i<80;++i){
+    const double center=pts.front().x+(pts.back().x-pts.front().x)*i/80.;
+    double xy=0,xx=0,yy=0;
+    for(const auto& pt:pts){const double x=std::pow(std::cos((pt.x-center)*pi/180),3);
+      xy+=x*pt.y;xx+=x*x;yy+=pt.y*pt.y;}
+    const double err=yy-xy*xy/xx;
+    if(err<best){best=err;angle=center;}
+  }
+  return angle;
 }
 template<class Samples> Result analyze(const Samples& samples,const Params& p,const Config&,
     double windLow,double windHigh,double windStep,double angleLow,double angleHigh,double angleStep,
-    const std::atomic_bool* stop=nullptr) {
+    const std::atomic_bool* stop=nullptr,double zeroLow=-2,double zeroHigh=2,double minimumPower=100) {
   Result r;r.input=samples.size();check(stop);
   r.low=windLow;r.high=windHigh;
   const bool machineBounds=std::isfinite(p.cutIn)&&std::isfinite(p.cutOut)&&p.cutIn>=0&&p.cutOut>p.cutIn;
@@ -74,11 +118,20 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
   if(!intervals.empty()){auto mid=intervals.begin()+intervals.size()/2;std::nth_element(intervals.begin(),mid,intervals.end());r.cadence=*mid;r.quantum=std::max(1.,r.cadence);}
   struct Acc { Bin wind,power;double sn=0,cs=0;size_t records=0;std::set<long long> days; };
   std::map<std::pair<int,int>,Acc> bins;
+  using CellKey=std::pair<int,int>;
+  std::map<CellKey,std::array<WindCells,3>> detailed;
+  std::map<int,WindCells> reference;
+  const double middle=samples.empty()?0:samples.front().time+(samples.back().time-samples.front().time)*.5;
   Acc bucket;long long key=0;bool occupied=false;double previous=missing();
   auto flush=[&]{if(!bucket.records)return;
     const double angle=std::atan2(bucket.sn,bucket.cs)*180/pi;
     const int w=idx(bucket.wind.y,windLow,windHigh,windStep),a=idx(angle,angleLow,angleHigh,angleStep);
     if(w>=0&&a>=0){auto& target=bins[{w,a}];target.wind.add(0,bucket.wind.y);target.power.add(angle,bucket.power.y);
+      const int fine=int(std::floor((bucket.wind.y-windLow)/.1+1e-10));
+      auto& strata=detailed[{w,a}];
+      strata[0][fine].add(bucket.wind.y,bucket.power.y);
+      strata[key*r.quantum<middle?1:2][fine].add(bucket.wind.y,bucket.power.y);
+      if(angle>=zeroLow&&angle<=zeroHigh)reference[w][fine].add(bucket.wind.y,bucket.power.y);
       target.records+=bucket.records;target.days.insert(bucket.days.begin(),bucket.days.end());++r.timeBuckets;}
     bucket=Acc{};};
   for(size_t i=0;i<samples.size();++i){if(i%4096==0)check(stop);const auto& s=samples[i];
@@ -97,7 +150,29 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
     band.bins.push_back({a,value.power.x,value.power.y,value.wind.y,value.power.sd(),value.records,value.power.n});
   }
   size_t peaks=0;
-  for(auto& entry:bands){check(stop);auto& band=entry.second;band.groups=dates[entry.first].size();fit(band,p,angleStep);peaks+=band.valid;r.bands.push_back(std::move(band));}
+  for(auto& entry:bands){check(stop);auto& band=entry.second;band.groups=dates[entry.first].size();const auto& ref=reference[entry.first];
+    double sum=0,weight=0;for(const auto& cell:ref)if(cell.second.n>=3){sum+=cell.second.n*cell.second.y;weight+=cell.second.n;}
+    if(weight)band.baseline=sum/weight;
+    Band halves[2];for(auto& h:halves){h.low=band.low;h.high=band.high;}
+    for(auto& bin:band.bins){
+      const auto& cells=detailed.at({entry.first,bin.index});
+      standardize(bin,cells[0],ref,minimumPower);
+      for(int i=0;i<2;++i){AngleBin part=bin;part.matched=part.relative=part.matchedWind=missing();
+        standardize(part,cells[i+1],ref,minimumPower);halves[i].bins.push_back(part);}
+    }
+    fit(band,p,angleStep);
+    if(band.valid){
+      for(auto& h:halves)fit(h,p,angleStep);
+      if(halves[0].valid&&halves[1].valid){
+        band.timeCheck=std::max({std::abs(halves[0].peak-halves[1].peak),std::abs(band.peak-halves[0].peak),std::abs(band.peak-halves[1].peak)});
+        band.repeated=band.timeCheck<=angleStep;
+        band.reason=band.repeated?"前后两个时段峰位一致":"两个时段峰位不一致";
+      }
+      band.cosinePeak=cosineCheck(band,angleStep);
+      if(std::isfinite(band.cosinePeak)&&std::abs(band.cosinePeak-band.peak)>angleStep){
+        band.repeated=false;band.reason="局部二次与余弦模型峰位不一致";}
+    }
+    peaks+=band.valid;r.bands.push_back(std::move(band));}
   r.outcome=r.bands.empty()?"筛选后无可绘制数据，请检查测点、时间与风速范围":peaks?"已显示分箱曲线及局部峰值参考":"已显示分箱趋势；当前数据暂不提供峰值参考";
   return r;
 }

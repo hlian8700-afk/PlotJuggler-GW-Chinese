@@ -80,7 +80,7 @@ inline void verifyYawPeak(QWidget* window,const QString& output,std::function<vo
     auto ordinate=[&]{for(auto* item:chart->itemList())if(auto* curve=dynamic_cast<QwtPlotCurve*>(item))
       if(curve->title().text().startsWith("局部拟合")&&curve->dataSize())return curve->sample(0).y();return -1.;};
     const double before=ordinate();unit->setCurrentIndex(1);
-    if(before<=0||std::abs(ordinate()*60-before)>1e-6||panel->property("m56CoreComputations").toInt()!=computations){fail("M56 peak unit projection or cache reuse");return;}
+    if(before<=0||std::abs(ordinate()-100*(before/table->item(0,7)->text().toDouble()-1))>1e-6||panel->property("m56CoreComputations").toInt()!=computations){fail("M56 peak unit projection or cache reuse");return;}
     panel->grab().save(QDir(output).filePath("m56-peak-view.png"));
     QFile csv(QDir(output).filePath("m56-peak-table.csv"));if(csv.open(QIODevice::WriteOnly)){QTextStream stream(&csv);stream.setCodec("UTF-8");
       for(int row=0;row<table->rowCount();++row){QStringList values;for(int col=0;col<table->columnCount();++col)values<<table->item(row,col)->text();stream<<values.join(',')<<'\n';}}
