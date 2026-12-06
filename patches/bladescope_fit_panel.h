@@ -731,7 +731,8 @@ class Panel : public QWidget
     yawQualityRows.append({"稳定时间块",QString::number(qulonglong(peak.stableBlocks))});
     yawQualityRows.append({"时间不足／断档块",QString::number(qulonglong(peak.shortBlocks))});
     yawQualityRows.append({"波动超限块",QString::number(qulonglong(peak.unstableBlocks))});
-    yawQualityRows.append({"运行／功率范围或偏航稳定期外块",QString::number(qulonglong(peak.outside))});
+    yawQualityRows.append({"运行范围或偏航稳定期外块",QString::number(qulonglong(peak.outside))});
+    yawQualityRows.append({"额定以上／功率比例范围外的仅展示稳定块",QString::number(qulonglong(peak.displayOnlyBlocks))});
     yawQualityRows.append({"实际运行风速交集 m/s",num(peak.low)+"～"+num(peak.high)});
     yawQualityRows.append({"估计范围","仅机组额定以下，功率比例范围内稳定样本；平台区不估计峰值"});
     yawQualityRows.append({"统计区间","按完整日期重采样的条件性95%区间，未覆盖传感器系统误差"});

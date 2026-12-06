@@ -16,7 +16,7 @@ struct Config {
   int minBlocks=5,minAngleBins=5,minGroups=3,bootstrap=100;
 };
 struct Block {
-  double time=0,wind=0,angle=0,power=0,duration=0;long long day=0;
+  double time=0,wind=0,angle=0,power=0,duration=0;long long day=0;bool estimate=true;
 };
 struct AngleBin {
   int index=0;double angle=0,power=0,wind=0,sd=0,duration=0,coverage=0;
@@ -29,7 +29,7 @@ struct Band {
   std::vector<AngleBin> bins;Points fitted;Polynomial model{};
 };
 struct Result {
-  std::vector<Band> bands;size_t input=0,stableBlocks=0,shortBlocks=0,unstableBlocks=0,outside=0;
+  std::vector<Band> bands;size_t input=0,stableBlocks=0,shortBlocks=0,unstableBlocks=0,outside=0,displayOnlyBlocks=0;
   double low=missing(),high=missing();std::string outcome;
 };
 inline void check(const std::atomic_bool* stop){if(stop&&stop->load())throw std::runtime_error("计算已取消");}
@@ -123,10 +123,11 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
       samples[end].id.second==samples[end-1].id.second+1)++end;
     const double duration=samples[end-1].time-samples[begin].time;
     if(end-begin<2||duration<rules.blockSeconds*rules.minBlockCoverage){++audit.shortBlocks;begin=end;continue;}
-    Bin wind,power;double sinSum=0,cosSum=0;bool outside=false;
+    Bin wind,power;double sinSum=0,cosSum=0;bool outside=false,estimate=true;
     for(size_t i=begin;i<end;++i){const auto& s=samples[i];wind.add(0,s.wind);power.add(0,s.power);
       sinSum+=std::sin(s.angle*pi/180);cosSum+=std::cos(s.angle*pi/180);
-      outside|=!s.peakSettled||s.wind<r.low||s.wind>r.high||s.wind>=p.ratedWind||s.power<p.rated*rules.minPowerFraction||s.power>p.rated*rules.maxPowerFraction;}
+      outside|=!s.peakSettled||s.wind<r.low||s.wind>r.high;
+      estimate&=s.wind<p.ratedWind&&s.power>=p.rated*rules.minPowerFraction&&s.power<=p.rated*rules.maxPowerFraction;}
     double weight=0,weightedWind=0,weightedPower=0;sinSum=cosSum=0;
     for(size_t i=begin;i+1<end;++i){const double dt=samples[i+1].time-samples[i].time;weight+=dt;
       weightedWind+=dt*samples[i].wind;weightedPower+=dt*samples[i].power;
@@ -135,7 +136,7 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
     for(size_t i=begin;i<end;++i){double d=std::remainder(samples[i].angle-angle,360.);angles.add(0,d);}
     if(outside){++audit.outside;begin=end;continue;}
     if(wind.sd()>rules.maxWindSD||power.sd()>p.rated*rules.maxPowerSD||angles.sd()>rules.maxAngleSD){++audit.unstableBlocks;begin=end;continue;}
-    blocks.push_back({samples[begin].time,weightedWind/weight,angle,weightedPower/weight,duration,samples[begin].day});++audit.stableBlocks;begin=end;
+    blocks.push_back({samples[begin].time,weightedWind/weight,angle,weightedPower/weight,duration,samples[begin].day,estimate});++audit.stableBlocks;if(!estimate)++audit.displayOnlyBlocks;begin=end;
   }
     return blocks;
   };
@@ -144,7 +145,13 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
   const int count=int(std::ceil((windHigh-windLow)/windStep));size_t reliable=0;
   for(int k=0;k<count;++k){check(stop);double lo=std::max(r.low,windLow+k*windStep),hi=std::min(r.high,windLow+(k+1)*windStep);
     if(lo>=hi)continue;
-    std::vector<Block> band;for(const auto& b:blocks)if(idx(b.wind,windLow,windHigh,windStep)==k)band.push_back(b);
+    std::vector<Block> band,displayOnly;for(const auto& b:blocks)if(idx(b.wind,windLow,windHigh,windStep)==k){if(b.estimate)band.push_back(b);else displayOnly.push_back(b);}
+    if(band.empty()&&!displayOnly.empty()){
+      auto display=curve(displayOnly,lo,hi,k,angleLow,angleHigh,angleStep,c,stop);
+      display.valid=false;display.fitted.clear();display.peak=display.peakPower=missing();
+      display.reason="额定以上或功率比例范围外，仅展示稳定分箱，不估计峰值";
+      r.bands.push_back(std::move(display));continue;}
+
     auto out=curve(band,lo,hi,k,angleLow,angleHigh,angleStep,c,stop);
     if(out.valid){
       // Angle-bin sensitivity must be identifiable too; no silent adaptive merging.
@@ -153,7 +160,7 @@ template<class Samples> Result analyze(const Samples& samples,const Params& p,co
       else{out.sensitivity=std::abs(out.peak-coarse.peak);if(out.sensitivity>c.maxSensitivity){out.valid=false;out.reason="分箱变化后峰值不稳定";}}
     }
     if(out.valid){std::vector<Block> longer;
-      for(const auto& b:longerBlocks)if(idx(b.wind,windLow,windHigh,windStep)==k)longer.push_back(b);
+      for(const auto& b:longerBlocks)if(b.estimate&&idx(b.wind,windLow,windHigh,windStep)==k)longer.push_back(b);
       auto fit=curve(longer,lo,hi,k,angleLow,angleHigh,angleStep,c,stop);
       if(!fit.valid||std::abs(fit.peak-out.peak)>c.maxSensitivity){out.valid=false;out.reason="时间块加倍后峰值不稳定或有效量不足";}
       else out.sensitivity=std::max(out.sensitivity,std::abs(fit.peak-out.peak));

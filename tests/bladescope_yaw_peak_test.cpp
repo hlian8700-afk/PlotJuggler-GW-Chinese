@@ -30,6 +30,9 @@ int main(){
   assert(std::abs(result.bands[0].peak-2)<1e-8&&std::isfinite(result.bands[0].ciLow));
   auto single=samples;single.erase(std::remove_if(single.begin(),single.end(),[](const auto& s){return s.day!=1;}),single.end());
   assert(!analyze(single,p,c,7,8,1,-20,21,2).bands[0].valid);
+  auto plateau=samples;for(auto& s:plateau){s.wind=13;s.power=6000;}
+  auto plateauResult=analyze(plateau,p,c,13,14,1,-20,21,2);
+  assert(plateauResult.displayOnlyBlocks&& !plateauResult.bands[0].valid && !plateauResult.bands[0].bins.empty());
   auto off=c;off.machineConfirmed=false;assert(analyze(samples,p,off,7,8,1,-20,21,2).bands.empty());
   auto p2=p;p2.cutIn=8;assert(analyze(samples,p2,c,7,8,1,-20,21,2).bands.empty());
   auto sparse=samples;for(size_t i=0;i<sparse.size();++i)sparse[i].id.second=2*i;
