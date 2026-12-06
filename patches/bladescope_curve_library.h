@@ -32,7 +32,8 @@ inline Import parse(const QString& path){
    const bool wide=h>0&&rows[h-1].value(wind).contains("设备型号");
    int end=h+1;
    for(;end<rows.size();++end){
-    if(rows[end].value(wind).contains("风速")||rows[end].value(wind).toLower().contains("wind"))break;
+    const auto label=rows[end].value(wind).toLower().remove(QRegularExpression("\\s+"));
+    if(label=="风速(m/s)"||label=="wind(m/s)")break;
    }
    QStringList notes;
    for(int row=h+1;row<end;++row){bool numeric=false;rows[row].value(wind).toDouble(&numeric);
@@ -85,7 +86,14 @@ inline QJsonArray merge(QJsonArray existing,const QJsonArray& incoming,int& adde
  added=unchanged=0;
  for(const auto& item:incoming){
   const auto value=item.toObject();bool same=false;
-  for(const auto& old:existing){const auto o=old.toObject();if(identity(o["model"].toString())==identity(value["model"].toString())&&o["hash"]==value["hash"]){same=true;break;}}
+  for(int i=0;i<existing.size();++i){auto old=existing[i].toObject();
+   if(identity(old["model"].toString())==identity(value["model"].toString())&&old["hash"]==value["hash"]){
+    same=true;QString notes=old["notes"].toString(),incomingNotes=value["notes"].toString();
+    if(!incomingNotes.isEmpty()&&!notes.contains(incomingNotes))notes+=(notes.isEmpty()?QString():"\n")+incomingNotes;
+    old["notes"]=notes;if(notes.contains("估算")||notes.contains("假设"))old["status"]="含估算/假设，详见来源说明";
+    existing[i]=old;break;
+   }
+  }
   if(same)++unchanged;else{existing.append(item);++added;}
  }return existing;
 }
