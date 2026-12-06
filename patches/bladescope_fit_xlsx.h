@@ -75,7 +75,7 @@ inline QVector<QVector<QStringList>> readWorkbookRows(const QString& path, int c
         if(columnCount==0){while(row.size()<column)row.append(QString());}
         row[column-1] = text.trimmed();
       }
-      while(!row.isEmpty()&&row.last().isEmpty())row.removeLast();
+      while(columnCount==0&&!row.isEmpty()&&row.last().isEmpty())row.removeLast();
       rows.append(row);
     }
     if (!xml.hasError() && xml.atEnd() && !rows.isEmpty()) sheets.append(rows);
