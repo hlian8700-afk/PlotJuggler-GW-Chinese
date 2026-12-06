@@ -12,6 +12,7 @@
 #include <deque>
 #include <QTimeZone>
 #include "bladescope_yaw_ui.h"
+#include "bladescope_pitch_panel.h"
 #include "bladescope_ui_shared.h"
 #include "qwt_legend.h"
 #include "qwt_plot_marker.h"
@@ -20,19 +21,19 @@
 namespace BladeFitUI
 {
 using namespace BladeFit;
-constexpr int M56=NKind;
+constexpr int M56=NKind,M57=NKind+1;
 inline const QStringList& kinds()
 {
   static const QStringList names={"M01 风速–功率","M02 风速分布","M03 Cp–λ","M05 风速–Cp","M06 风速–λ",
     "M11 风向玫瑰图","M12 风向–风速","M21 风速–转速","M22 风速–桨距角","M23 风速–对风角度",
     "M35 转速–Cp","M41 叶轮–发电机转速","M32 转速–功率","M34 转速–转矩百分比","M33 转速–换算转矩",
-    "M51 室外温度–Cp","M52 对风角度–Cp","M53 桨距角–Cp","M55 月份–Cp","M56 对风分析"};
+    "M51 室外温度–Cp","M52 对风角度–Cp","M53 桨距角–Cp","M55 月份–Cp","M56 对风分析","M57 桨距零位异常筛查"};
   return names;
 }
 inline const QStringList& roles()
 {
   static const QStringList names={"风速 (m/s)","有功功率 (kW)","叶轮转速 (rpm)","发电机转速 (rpm)",
-    "桨距角 (°)","绝对风向 (°)","对风角度 (°)","转矩（单位见下方）","运行状态码","室外温度 (°C)","故障标志","限功率标志","启停过渡标志","偏航活动标志（0 为静止）","机舱方位角（°，M56可选）","有功限值指令（kW，M56可选）"};
+    "桨距角 (°)","绝对风向 (°)","对风角度 (°)","转矩（单位见下方）","运行状态码","室外温度 (°C)","故障标志","限功率标志","启停过渡标志","偏航活动标志（0 为静止）","机舱方位角（°，M56可选）","有功限值指令（kW，可选）","2号桨距反馈 (°)","3号桨距反馈 (°)","1号桨距指令 (°)","2号桨距指令 (°)","3号桨距指令 (°)"};
   return names;
 }
 inline QString num(double x){return std::isfinite(x)?QString::number(x,'g',12):QString();}
@@ -178,7 +179,7 @@ inline QStringList defaults()
 {
   return {"grWindSpeed;风速实时值;风速","grGridActivePower;有功功率;电网有功功率",
     "grRotorSpeed1;叶轮转速","grGeneratorSpeed;发电机转速","grPitchAngleA;桨距角",
-    "绝对风向;环境风向","对风角度;偏航误差","发电机转矩百分比","机组运行模式","室外温度;环境温度","故障标志","限功率标志","启停过渡标志","偏航活动标志","",""};
+    "绝对风向;环境风向","对风角度;偏航误差","发电机转矩百分比","机组运行模式","室外温度;环境温度","故障标志","限功率标志","启停过渡标志","偏航活动标志","","","WTPS.Ang.Ra.F32.blade2","WTPS.Ang.Ra.F32.blade3","","",""};
 }
 
 class SelectionGuide : public QWidget
@@ -209,6 +210,8 @@ public:
 
 class Panel : public QWidget
 {
+  BladePitchUI::Panel* pitchPanel=nullptr;
+  QWidget *fitTools=nullptr,*fitOutput=nullptr;
   PJ::PlotDataMapRef& source;
   PJ::PlotDataMapRef shown;
   AnalysisPlot* plot=nullptr;
@@ -304,8 +307,9 @@ class Panel : public QWidget
   {
     auto names=available();auto aliases=qApp->property("bladeScopeTagAliases").toMap();const auto p=parameters();
     auto* model=qobject_cast<QStandardItemModel*>(kind->model());
-    for(int k=0;k<=NKind;++k){
+    for(int k=0;k<=M57;++k){
       QStringList missingRoles;
+      if(k==M57){model->item(k)->setEnabled(true);continue;}
       auto needed=k==M56?std::vector<int>{Wind,Power,Yaw}:required(k,p);
       if(k==M56&&resolve(Yaw,names,aliases).isEmpty())needed={Wind,Power,Direction,NacelleHeading};
       for(auto role:needed) if(resolve(role,names,aliases).isEmpty())missingRoles<<roles()[role];
@@ -743,7 +747,7 @@ class Panel : public QWidget
   }
   QVector<QStringList> yawMetadata() const
   {
-    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.34"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
+    QVector<QStringList> rows{{"元信息","值"},{"版本","3.17.0.35"},{"共享左栏条件",QString::fromUtf8(QJsonDocument(workspaceContext).toJson(QJsonDocument::Compact))},{"当前视图",yawView->currentText()},
       {"残差显示单位",yawUnit->currentText()},{"配对指标单位","kW"},{"风速段",yawWind->currentText()}};
     if(!yawActive)return rows;
     const auto& r=*yawActive;const auto& c=r.config;
@@ -980,6 +984,12 @@ class Panel : public QWidget
   void calculate()
   {
     const int selectedKind=kind->currentIndex();
+    const bool pitchMode=selectedKind==M57;
+    pitchPanel->setVisible(pitchMode);plotSplit->setVisible(!pitchMode);fitTools->setVisible(!pitchMode);fitOutput->setVisible(!pitchMode);
+    if(pitchMode){
+      ++generation;if(stop)stop->store(true);active.reset();yawActive.reset();yawControls->hide();yawTables->hide();
+      if(current)pitchPanel->run(current->channels,current->params);return;
+    }
     {QSignalBlocker block(torqueOutput);torqueOutput->setVisible(selectedKind==M33||selectedKind==M34);
       torqueOutput->setCurrentIndex(config.value(selectedKind==M33?"m33OutputUnit":"m34OutputUnit").toInt(selectedKind==M33?NewtonMetre:Percent));}
     const bool yawMode=kind->currentIndex()==M56;
@@ -1489,7 +1499,7 @@ public:
     emptyHint=new QLabel(QStringLiteral("请关联测点并点击「获取数据」"),canvas);emptyHint->setAlignment(Qt::AlignCenter);
     emptyHint->setAttribute(Qt::WA_TransparentForMouseEvents);emptyHint->setGeometry(canvas->rect());
     auto* toolsWidget=new QWidget;auto* tools=new QHBoxLayout(toolsWidget);tools->setContentsMargins(0,0,0,0);
-    auto* toolsScroll=new QScrollArea;toolsScroll->setWidgetResizable(true);toolsScroll->setFrameShape(QFrame::NoFrame);
+    auto* toolsScroll=new QScrollArea;fitTools=toolsScroll;toolsScroll->setWidgetResizable(true);toolsScroll->setFrameShape(QFrame::NoFrame);
     toolsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);toolsScroll->setMaximumHeight(60);
     toolsScroll->setWidget(toolsWidget);layout->addWidget(toolsScroll);
     auto* legendToggle=new QCheckBox("图例");legendToggle->setChecked(true);tools->addWidget(legendToggle);
@@ -1513,7 +1523,7 @@ public:
     connect(density,&QCheckBox::toggled,this,updateSampleStyle);
     roseMetric=new QComboBox;roseMetric->addItems({"频率 (%)","平均风速 (m/s)","平均功率 (kW)"});tools->addWidget(roseMetric);
     tools->addStretch();
-    auto* out=new QHBoxLayout;layout->addLayout(out);status=new QLabel;status->setObjectName("bladeFitStatus");status->setWordWrap(true);out->addWidget(status,1);
+    fitOutput=new QWidget;auto* out=new QHBoxLayout(fitOutput);out->setContentsMargins(0,0,0,0);layout->addWidget(fitOutput);status=new QLabel;status->setObjectName("bladeFitStatus");status->setWordWrap(true);out->addWidget(status,1);
     yawExpand=button(out,"分析结果 ▾",[this]{yawTables->setVisible(!yawTables->isVisible());});yawExpand->hide();
     yawTables=new QTabWidget;yawTables->setMaximumHeight(240);yawTables->hide();layout->addWidget(yawTables);
     for(int i=0;i<5;++i){auto* table=new QTableWidget;table->setObjectName(QString("m56Results%1").arg(i));
@@ -1562,6 +1572,7 @@ public:
       saveCsv(this,"导出拟合点",rows);
     });
     button(out,"分箱统计",[this]{if(displayKind==M56){yawTables->show();yawTables->setCurrentIndex(yawView->currentIndex()==2?4:1);return;}showTable(stats,"分箱统计");})->setObjectName("bladeFitBins");button(out,"对比报告",[this]{if(displayKind==M56){yawTables->show();yawTables->setCurrentIndex(yawView->currentIndex()==2?3:0);return;}showTable(report,"曲线对比报告");});
+    pitchPanel=new BladePitchUI::Panel(this);layout->addWidget(pitchPanel,1);pitchPanel->hide();
     connect(kind,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int k){density->setVisible(k==M12);roseMetric->setVisible(k==M11);calculate();});
     connect(density,&QCheckBox::toggled,this,[this]{render();});
     connect(roseMetric,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{render();});

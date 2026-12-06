@@ -52,6 +52,23 @@ inline void verifyTorqueProjection(QWidget* window,const QString& output,std::fu
   });timer->start(25);
 }
 
+inline void verifyPitch(QWidget* window,const QString& output,std::function<void(QString)> fail)
+{
+  auto channels=std::make_shared<BladeFit::Channels>();
+  for(int i=0;i<180;++i){
+    (*channels)[Wind].push_back({double(i),7.05});(*channels)[Power].push_back({double(i),3000});
+    (*channels)[Pitch].push_back({double(i),0});(*channels)[Rotor].push_back({double(i),10});
+  }
+  Params p;p.rated=6000;p.ratedWind=12;p.tolerance=0;
+  auto* panel=new BladePitchUI::Panel(window);panel->resize(1100,700);panel->show();panel->run(channels,p);
+  auto* timer=new QTimer(panel);auto elapsed=std::make_shared<QElapsedTimer>();elapsed->start();
+  QObject::connect(timer,&QTimer::timeout,panel,[=]{
+    if(!panel->property("m57Ready").toBool()){if(elapsed->elapsed()>30000){timer->stop();fail("M57 timeout");}return;}
+    timer->stop();auto* table=panel->findChild<QTableWidget*>("m57Results");
+    if(!table||table->rowCount()!=3||!table->item(0,10)->text().contains("数据不足")){fail("M57 missing-reference evidence state");return;}
+    panel->grab().save(QDir(output).filePath("m57-evidence.png"));panel->hide();panel->deleteLater();verifyTorqueProjection(window,output,fail);
+  });timer->start(25);
+}
 inline void verifyYawPeak(QWidget* window,const QString& output,std::function<void(QString)> fail)
 {
   auto data=std::make_shared<PJ::PlotDataMapRef>();
@@ -95,7 +112,7 @@ inline void verifyYawPeak(QWidget* window,const QString& output,std::function<vo
     panel->grab().save(QDir(output).filePath("m56-peak-view.png"));
     QFile csv(QDir(output).filePath("m56-peak-table.csv"));if(csv.open(QIODevice::WriteOnly)){QTextStream stream(&csv);stream.setCodec("UTF-8");
       for(int row=0;row<table->rowCount();++row){QStringList values;for(int col=0;col<table->columnCount();++col)values<<table->item(row,col)->text();stream<<values.join(',')<<'\n';}}
-    panel->hide();panel->deleteLater();verifyTorqueProjection(window,output,fail);
+    panel->hide();panel->deleteLater();verifyPitch(window,output,fail);
   });timer->start(25);
 }
 

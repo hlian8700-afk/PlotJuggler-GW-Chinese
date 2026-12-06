@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(BladeScopeAnalysisTests LANGUAGES CXX)
 enable_testing()
-foreach(test bladescope_fit_test bladescope_yaw_test bladescope_yaw_peak_test)
+foreach(test bladescope_pitch_test bladescope_fit_test bladescope_yaw_test bladescope_yaw_peak_test)
   add_executable(${test} ${test}.cpp)
   target_compile_features(${test} PRIVATE cxx_std_17)
   target_include_directories(${test} PRIVATE ../patches)
